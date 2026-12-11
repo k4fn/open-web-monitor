@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cleanUrl, cleanInterval, cleanConcurrency, runWithConcurrency, intervalParts, intervalFromParts, intervalLabel, cleanIgnoreSelectors, normalizeText, difference, makeExportData } from "./lib.js";
+import { cleanUrl, siteHost, detectHumanVerification, verificationGroups, cleanInterval, cleanConcurrency, runWithConcurrency, intervalParts, intervalFromParts, intervalLabel, cleanIgnoreSelectors, normalizeText, difference, makeExportData } from "./lib.js";
 
 test("web URL only, without fragment", () => {
   assert.equal(cleanUrl("https://example.com/page#part"), "https://example.com/page");
@@ -70,4 +70,98 @@ test("export keeps notification preferences and defaults older records to on", (
   assert.equal(data.monitors[0].notificationsEnabled, false);
   assert.equal(data.monitors[1].notificationsEnabled, true);
   assert.deepEqual(data.tags, [{ id: "tag-1", name: "Group" }]);
+});
+
+test("detectHumanVerification catches challenge gates without false positives on normal pages", () => {
+  assert.equal(siteHost("https://Shop.Example.COM/items/1"), "shop.example.com");
+  assert.equal(siteHost("not-a-url"), "");
+
+  assert.ok(detectHumanVerification({
+    url: "https://shop.example.com/item/1",
+    title: "Just a moment...",
+    bodyText: "Checking if the site connection is secure",
+    bodyTextLength: 41,
+    strongMarkers: ["Cloudflare"],
+    hasVisibleCaptchaWidget: true,
+    hasPasswordInput: false
+  }));
+
+  assert.ok(detectHumanVerification({
+    url: "https://shop.example.com/errors/validateCaptcha",
+    title: "Robot Check",
+    bodyText: "Enter the characters you see below",
+    bodyTextLength: 34,
+    strongMarkers: [],
+    hasVisibleCaptchaWidget: false,
+    hasPasswordInput: false
+  }));
+
+  assert.ok(detectHumanVerification({
+    url: "https://shop.example.com/item/2",
+    title: "セキュリティ確認",
+    bodyText: "人間であることを確認しています。しばらくお待ちください。",
+    bodyTextLength: 28,
+    strongMarkers: [],
+    hasVisibleCaptchaWidget: false,
+    hasPasswordInput: false
+  }));
+
+  assert.ok(detectHumanVerification({
+    url: "https://shop.example.com/item/3",
+    title: "Verify",
+    bodyText: "Please complete the captcha to continue",
+    bodyTextLength: 39,
+    strongMarkers: [],
+    hasVisibleCaptchaWidget: true,
+    hasPasswordInput: false
+  }));
+
+  // Normal long article mentioning Cloudflare and CAPTCHA should not trigger.
+  assert.equal(detectHumanVerification({
+    url: "https://blog.example.com/security-post",
+    title: "Cloudflare と reCAPTCHA の仕組み",
+    bodyText: "人間であることを確認する画面について解説します。".repeat(80),
+    bodyTextLength: 3200,
+    strongMarkers: [],
+    hasVisibleCaptchaWidget: false,
+    hasPasswordInput: false
+  }), null);
+
+  // Normal login page with password field and CAPTCHA widget should not trigger.
+  assert.equal(detectHumanVerification({
+    url: "https://shop.example.com/login",
+    title: "ログイン",
+    bodyText: "メールアドレスとパスワードを入力してログインしてください。",
+    bodyTextLength: 28,
+    strongMarkers: [],
+    hasVisibleCaptchaWidget: true,
+    hasPasswordInput: true
+  }), null);
+
+  // Normal short status page should not trigger.
+  assert.equal(detectHumanVerification({
+    url: "https://status.example.com/",
+    title: "Status",
+    bodyText: "All systems operational.",
+    bodyTextLength: 24,
+    strongMarkers: [],
+    hasVisibleCaptchaWidget: false,
+    hasPasswordInput: false
+  }), null);
+});
+
+test("verificationGroups aggregates paused monitors by site host and ignores trashed items", () => {
+  const groups = verificationGroups([
+    { id: "1", url: "https://a.example/p1", pausedReason: "verification", verificationUrl: "https://a.example/p1", verificationDetectedAt: 100, trashedAt: null },
+    { id: "2", url: "https://a.example/p2", pausedReason: "verification", verificationUrl: "https://a.example/p2", verificationDetectedAt: 200, trashedAt: null },
+    { id: "3", url: "https://a.example/p3", pausedReason: "verification", verificationDetectedAt: 300, trashedAt: 999 },
+    { id: "4", url: "https://b.example/p1", pausedReason: "verification", verificationDetectedAt: 500, trashedAt: null },
+    { id: "5", url: "https://c.example/p1", pausedReason: null, trashedAt: null }
+  ]);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].host, "b.example");
+  assert.equal(groups[0].count, 1);
+  assert.equal(groups[1].host, "a.example");
+  assert.equal(groups[1].count, 2);
+  assert.equal(groups[1].url, "https://a.example/p2");
 });

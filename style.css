@@ -468,3 +468,22 @@ footer{color:#aaa9a4}
 #batch-progress{position:fixed;right:18px;top:18px;z-index:29;margin:0;padding:9px 12px;border:1px solid var(--line-strong);border-radius:7px;background:#fff;box-shadow:0 8px 28px #0000001a;color:#555550;font-size:11px}
 #batch-progress[hidden]{display:none}
 .content-shell .topbar{min-height:88px;padding-bottom:16px}
+
+/* Human verification pause alerts */
+.status.verification{background:#fef3c7;color:#9a5204}
+.verification-banner{display:grid;gap:10px;margin:0 0 18px}
+.verification-banner[hidden]{display:none}
+.verification-item{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 16px;border:1px solid #f0cfa0;border-radius:8px;background:#fffaf0}
+.verification-copy{min-width:0}
+.verification-copy strong{display:block;font-size:13px;color:#854206}
+.verification-copy p{margin:4px 0 0;font-size:12px;color:#7a5426;line-height:1.5}
+.verification-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.verification-actions .primary,.verification-actions .secondary{padding:8px 12px;font-size:12px;white-space:nowrap}
+.verification-alert{display:grid;gap:8px;margin:0 0 12px;padding:10px 11px;border:1px solid #f0cfa0;border-radius:7px;background:#fffaf0}
+.verification-alert[hidden]{display:none}
+.verification-alert-item{display:grid;gap:7px}
+.verification-alert-item+.verification-alert-item{padding-top:8px;border-top:1px solid #f3dfb9}
+.verification-alert-item strong{font-size:12px;color:#854206;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.verification-alert-actions{display:flex;gap:6px}
+.verification-alert-actions button{flex:1;padding:6px 8px;font-size:11px}
+@media(max-width:720px){.verification-item{flex-direction:column;align-items:stretch}.verification-actions{flex-wrap:wrap}.verification-actions button{flex:1}}

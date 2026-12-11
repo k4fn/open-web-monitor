@@ -1,4 +1,4 @@
-import { cleanUrl, cleanInterval, cleanConcurrency, runWithConcurrency, cleanIgnoreSelectors, normalizeText, difference, monitorKey, isMonitorKey, MAX_HISTORY } from "./lib.js";
+import { cleanUrl, siteHost, detectHumanVerification, cleanInterval, cleanConcurrency, runWithConcurrency, cleanIgnoreSelectors, normalizeText, difference, monitorKey, isMonitorKey, MAX_HISTORY } from "./lib.js";
 
 const ALARM = "scan-due-monitors";
 const CHECK_MODE_KEY = "checkMode";
@@ -13,6 +13,25 @@ let batchInProgress = false;
 let activeChecks = 0;
 const checkWaiters = [];
 let batchProgressWrite = Promise.resolve();
+let verificationPauseQueue = Promise.resolve();
+
+class VerificationRequiredError extends Error {
+  constructor(verification) {
+    super(verification?.reason || "人間確認ページを検出しました");
+    this.name = "VerificationRequiredError";
+    this.verification = verification;
+  }
+}
+
+function clearVerificationPause(monitor) {
+  monitor.pausedReason = null;
+  monitor.verificationUrl = null;
+  monitor.verificationDetectedAt = null;
+  if (monitor.status === "verification") {
+    monitor.status = monitor.text === null ? "new" : "ok";
+    monitor.error = null;
+  }
+}
 
 async function withCheckSlot(task) {
   const limit = await getScanConcurrency();
@@ -84,7 +103,7 @@ async function createMonitor(input) {
     id: crypto.randomUUID(), url, title: String(input.title || new URL(url).hostname).trim().slice(0, 120), autoTitle: Boolean(input.autoTitle),
     selector, ignoreSelectors, intervalMinutes: cleanInterval(input.intervalMinutes ?? 15), enabled: input.enabled === undefined ? true : Boolean(input.enabled),
     createdAt: Date.now(), nextCheckAt: Date.now(), lastCheckAt: null,
-    status: "new", error: null, text: null, history: [], tagIds, trashedAt: null,
+    status: "new", error: null, pausedReason: null, text: null, history: [], tagIds, trashedAt: null,
     notificationsEnabled: input.notificationsEnabled !== false
   };
   await saveMonitor(monitor);
@@ -128,28 +147,53 @@ async function loadInTab(url, selector, ignoreSelectors) {
     }
     if (tabId === undefined) throw new Error("監視用タブを開けませんでした");
     await waitForTab(tabId);
-    await chrome.scripting.executeScript({ target: { tabId }, files: ["extract.js"] });
-    const result = await chrome.scripting.executeScript({
-      target: { tabId },
-      func: async (include, ignore) => {
-        const deadline = Date.now() + 3000;
-        while (true) {
-          try {
-            return { ok: true, page: globalThis.__openWebMonitorExtract(include, ignore) };
-          } catch (error) {
-            const message = error?.message || String(error);
-            if (!message.startsWith("監視対象が見つかりません:") || Date.now() >= deadline) {
-              return { ok: false, message };
+    const extractOnce = async () => {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ["extract.js"] });
+      const result = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: async (include, ignore) => {
+          const inspect = () => typeof globalThis.__openWebMonitorInspectChallenge === "function"
+            ? globalThis.__openWebMonitorInspectChallenge()
+            : null;
+          const deadline = Date.now() + 3000;
+          while (true) {
+            try {
+              const page = globalThis.__openWebMonitorExtract(include, ignore);
+              const challenge = inspect();
+              return challenge ? { ok: true, page, challenge } : { ok: true, page };
+            } catch (error) {
+              const message = error?.message || String(error);
+              if (!message.startsWith("監視対象が見つかりません:") || Date.now() >= deadline) {
+                const challenge = inspect();
+                return challenge ? { ok: false, message, challenge } : { ok: false, message };
+              }
+              await new Promise(resolve => setTimeout(resolve, 250));
             }
-            await new Promise(resolve => setTimeout(resolve, 250));
           }
-        }
-      },
-      args: [selector, ignoreSelectors || []]
-    });
-    if (result[0]?.error) throw new Error(result[0].error.message);
-    const extraction = result[0]?.result;
-    if (!extraction) throw new Error("ページの内容を取得できませんでした");
+        },
+        args: [selector, ignoreSelectors || []]
+      });
+      if (result[0]?.error) throw new Error(result[0].error.message);
+      const extraction = result[0]?.result;
+      if (!extraction) throw new Error("ページの内容を取得できませんでした");
+      return extraction;
+    };
+    let extraction = await extractOnce();
+    let verification = detectHumanVerification(extraction.challenge);
+    if (verification && extraction.ok) {
+      // Allow brief automatic JS challenges to settle before pausing the site.
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      const tab = await chrome.tabs.get(tabId);
+      if (tab?.status !== "complete") await waitForTab(tabId);
+      try {
+        extraction = await extractOnce();
+      } catch {
+        await waitForTab(tabId);
+        extraction = await extractOnce();
+      }
+      verification = detectHumanVerification(extraction.challenge);
+    }
+    if (verification) throw new VerificationRequiredError(verification);
     if (!extraction.ok) throw new Error(extraction.message || "ページの内容を取得できませんでした");
     return extraction.page;
   } finally {
@@ -209,9 +253,63 @@ function readableUrl(url) {
 }
 
 async function updateBadge() {
-  const count = (await allMonitors()).filter(item => !item.trashedAt).reduce((sum, item) => sum + (item.history || []).filter(entry => !entry.read).length, 0);
-  await chrome.action.setBadgeText({ text: count ? (count > 99 ? "99+" : String(count)) : "" });
-  await chrome.action.setBadgeBackgroundColor({ color: "#dc554c" });
+  const active = (await allMonitors()).filter(item => !item.trashedAt);
+  const count = active.reduce((sum, item) => sum + (item.history || []).filter(entry => !entry.read).length, 0);
+  const verificationCount = active.filter(item => item.pausedReason === "verification").length;
+  if (count > 0) {
+    await chrome.action.setBadgeText({ text: count > 99 ? "99+" : String(count) });
+    await chrome.action.setBadgeBackgroundColor({ color: "#dc554c" });
+  } else if (verificationCount > 0) {
+    await chrome.action.setBadgeText({ text: "!" });
+    await chrome.action.setBadgeBackgroundColor({ color: "#d97706" });
+  } else {
+    await chrome.action.setBadgeText({ text: "" });
+    await chrome.action.setBadgeBackgroundColor({ color: "#dc554c" });
+  }
+}
+
+function pauseSiteForVerification(triggerMonitor, verification, checkedAt) {
+  const run = async () => {
+    const latest = await getMonitor(triggerMonitor.id);
+    if (!latest || latest.trashedAt || !sameSelection(triggerMonitor, latest)) return latest;
+    if (!latest.enabled && latest.pausedReason === "verification") return latest;
+    const host = siteHost(latest.url);
+    const all = await allMonitors();
+    const targets = all.filter(item => !item.trashedAt && (item.id === latest.id || (host && siteHost(item.url) === host && item.enabled)));
+    const reason = verification?.reason || "人間確認ページを検出しました";
+    const errorMessage = `${reason}。サイトを開いて認証を完了したあと、監視を再開してください。`;
+    const entries = {};
+    for (const item of targets) {
+      item.enabled = false;
+      item.pausedReason = "verification";
+      item.status = "verification";
+      item.error = errorMessage;
+      item.verificationUrl = latest.url;
+      item.verificationDetectedAt = checkedAt;
+      if (item.id === latest.id) item.lastCheckAt = checkedAt;
+      entries[monitorKey(item.id)] = item;
+    }
+    await chrome.storage.local.set(entries);
+    await updateBadge();
+    const pausedCount = targets.length;
+    const title = host ? `人間確認が必要です（${host}）` : `${latest.title} で人間確認が必要です`;
+    const message = pausedCount > 1
+      ? `${reason}。${host} の監視 ${pausedCount} 件を一時停止しました。クリックして認証ページを開いてください。`
+      : `${reason}。「${latest.title}」を一時停止しました。クリックして認証ページを開いてください。`;
+    try {
+      await chrome.notifications.create(`verify:${latest.id}:${Date.now()}`, {
+        type: "basic",
+        iconUrl: "icons/icon128.png",
+        title,
+        message,
+        requireInteraction: true
+      });
+    } catch { /* status remains visible in dashboard and popup */ }
+    return await getMonitor(latest.id);
+  };
+  const next = verificationPauseQueue.catch(() => {}).then(run);
+  verificationPauseQueue = next.catch(() => {});
+  return next;
 }
 
 async function checkMonitor(id) {
@@ -225,6 +323,7 @@ async function checkMonitor(id) {
       const text = normalizeText(page.text);
       const latest = await getMonitor(id);
       if (!latest || latest.trashedAt || !sameSelection(monitor, latest)) return latest;
+      if (!latest.enabled && latest.pausedReason === "verification") return latest;
       let notificationMessage = null;
       if (latest.text !== null && latest.text !== text) {
         const delta = difference(latest.text, text);
@@ -239,6 +338,9 @@ async function checkMonitor(id) {
       }
       latest.status = "ok";
       latest.error = null;
+      latest.pausedReason = null;
+      latest.verificationUrl = null;
+      latest.verificationDetectedAt = null;
       latest.lastCheckAt = checkedAt;
       latest.nextCheckAt = Date.now() + latest.intervalMinutes * 60000;
       await saveMonitor(latest);
@@ -251,8 +353,12 @@ async function checkMonitor(id) {
         } catch { /* history remains available */ }
       }
     } catch (error) {
+      if (error instanceof VerificationRequiredError) {
+        return await pauseSiteForVerification(monitor, error.verification, checkedAt);
+      }
       const latest = await getMonitor(id);
       if (!latest || latest.trashedAt || !sameSelection(monitor, latest)) return latest;
+      if (!latest.enabled && latest.pausedReason === "verification") return latest;
       latest.status = "error";
       latest.error = error?.message || String(error);
       latest.lastCheckAt = checkedAt;
@@ -291,7 +397,10 @@ async function resumeBatch() {
       const item = await getMonitor(id);
       let failed = false;
       if (item?.enabled && !item.trashedAt) {
-        try { failed = (await checkMonitor(id))?.status === "error"; }
+        try {
+          const checked = await checkMonitor(id);
+          failed = checked?.status === "error" || checked?.status === "verification";
+        }
         catch { failed = true; }
       }
       batchProgressWrite = batchProgressWrite.catch(() => {}).then(async () => {
@@ -364,7 +473,7 @@ async function importData(payload) {
       autoTitle: Boolean(item.autoTitle), selector: String(item.selector || "").trim(),
       ignoreSelectors: cleanIgnoreSelectors(item.ignoreSelectors), intervalMinutes: cleanInterval(item.intervalMinutes ?? 15),
       enabled: item.enabled === undefined ? true : Boolean(item.enabled), createdAt: Date.now(), nextCheckAt: Date.now(),
-      lastCheckAt: null, status: "new", error: null, text: null, history: [],
+      lastCheckAt: null, status: "new", error: null, pausedReason: null, text: null, history: [],
       tagIds: (item.tagIds || []).map(id => tagMap.get(String(id))), trashedAt: item.trashedAt ? Date.now() : null,
       notificationsEnabled: item.notificationsEnabled !== false
     };
@@ -380,6 +489,18 @@ chrome.runtime.onInstalled.addListener(() => { ensureAlarm(); updateBadge(); res
 chrome.runtime.onStartup.addListener(() => { ensureAlarm(); updateBadge(); resumeBatch(); });
 chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === ALARM) { scanDue(); resumeBatch(); } });
 chrome.notifications.onClicked.addListener(notificationId => {
+  if (notificationId.startsWith("verify:")) {
+    const monitorId = notificationId.split(":")[1];
+    (async () => {
+      const monitor = await getMonitor(monitorId);
+      if (!monitor) return;
+      await chrome.tabs.create({ url: monitor.verificationUrl || monitor.url, active: true });
+      if (typeof chrome.notifications.clear === "function") {
+        try { await chrome.notifications.clear(notificationId); } catch { /* ignore */ }
+      }
+    })().catch(error => console.error("通知から認証ページを開けませんでした", error));
+    return;
+  }
   if (!notificationId.startsWith("change:")) return;
   const monitorId = notificationId.split(":")[1];
   (async () => {
@@ -427,12 +548,33 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           if (hasNotifications) monitor.notificationsEnabled = Boolean(message.notificationsEnabled);
           if (hasEnabled && monitor.enabled !== Boolean(message.enabled)) {
             monitor.enabled = Boolean(message.enabled);
-            if (monitor.enabled) monitor.nextCheckAt = now;
+            if (monitor.enabled) {
+              clearVerificationPause(monitor);
+              monitor.nextCheckAt = now;
+            }
           }
           entries[monitorKey(monitor.id)] = monitor;
         }
         await chrome.storage.local.set(entries);
+        await updateBadge();
         return { updated: monitors.length };
+      }
+      case "resumeVerification": {
+        const host = String(message.host || "").trim().toLowerCase();
+        if (!host) throw new Error("再開するサイトを指定してください");
+        const targets = (await allMonitors()).filter(item => !item.trashedAt && item.pausedReason === "verification" && (siteHost(item.url) || item.url) === host);
+        if (!targets.length) return { resumed: 0 };
+        const now = Date.now();
+        const entries = {};
+        for (const monitor of targets) {
+          monitor.enabled = true;
+          clearVerificationPause(monitor);
+          monitor.nextCheckAt = now;
+          entries[monitorKey(monitor.id)] = monitor;
+        }
+        await chrome.storage.local.set(entries);
+        await updateBadge();
+        return { resumed: targets.length };
       }
       case "bulkTrash": {
         const ids = message.ids;
@@ -457,6 +599,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           return [monitorKey(monitor.id), monitor];
         }));
         await chrome.storage.local.set(entries);
+        await updateBadge();
         return { updated: monitors.length };
       }
       case "bulkDeletePermanently": {
@@ -541,7 +684,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             selector: source.selector, ignoreSelectors: [...(source.ignoreSelectors || [])],
             intervalMinutes: source.intervalMinutes, enabled: source.enabled,
             createdAt: Date.now(), nextCheckAt: Date.now(), lastCheckAt: null,
-            status: "new", error: null, text: null, history: [], tagIds: [...(source.tagIds || [])], trashedAt: null,
+            status: "new", error: null, pausedReason: null, text: null, history: [], tagIds: [...(source.tagIds || [])], trashedAt: null,
             notificationsEnabled: source.notificationsEnabled !== false
           };
           entries[monitorKey(monitor.id)] = monitor;
@@ -594,9 +737,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const selectionChanged = monitor.url !== oldUrl || monitor.selector !== oldSelector || JSON.stringify(monitor.ignoreSelectors || []) !== oldIgnore;
         if (selectionChanged) {
           monitor.text = null; monitor.status = "new";
+          clearVerificationPause(monitor);
         }
+        if (!wasEnabled && monitor.enabled) clearVerificationPause(monitor);
         if (selectionChanged || monitor.intervalMinutes !== oldInterval || (!wasEnabled && monitor.enabled)) monitor.nextCheckAt = Date.now();
-        return await saveMonitor(monitor);
+        const saved = await saveMonitor(monitor);
+        await updateBadge();
+        return saved;
       }
       case "delete": {
         const monitor = await getMonitor(message.id);

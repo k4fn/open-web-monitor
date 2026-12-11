@@ -1,4 +1,4 @@
-import { cleanUrl, intervalParts, intervalFromParts, intervalLabel } from "./lib.js";
+import { cleanUrl, intervalParts, intervalFromParts, intervalLabel, verificationGroups } from "./lib.js";
 import { visibleMonitorsForView, openMonitorLinks, selectableMonitorIds } from "./watchlist.js";
 
 const list = document.querySelector("#list");
@@ -234,8 +234,36 @@ function syncSelectionUI() {
   }
 }
 
+function renderVerificationBanner() {
+  const banner = document.querySelector("#verification-banner");
+  const groups = verificationGroups(monitors);
+  banner.replaceChildren();
+  banner.hidden = !groups.length;
+  for (const group of groups) {
+    const item = el("div", "verification-item");
+    const copy = el("div", "verification-copy");
+    copy.append(
+      el("strong", "", `${group.host} で人間確認が必要です`),
+      el("p", "", `${group.count} 件の監視を一時停止しています。認証ページを開いて確認を完了したあと、再開してください。`)
+    );
+    const actions = el("div", "verification-actions");
+    const open = el("button", "secondary", "認証ページを開く ↗");
+    open.type = "button";
+    open.dataset.action = "openVerification";
+    open.dataset.url = group.url;
+    const resume = el("button", "primary", "認証後に再開");
+    resume.type = "button";
+    resume.dataset.action = "resumeVerification";
+    resume.dataset.host = group.host;
+    actions.append(open, resume);
+    item.append(copy, actions);
+    banner.append(item);
+  }
+}
+
 function render() {
   renderNavigation();
+  renderVerificationBanner();
   const visible = visibleMonitorsForView(monitors, {
     view, selectedTag, query: search.value, recentlyRead, sort: sort.value
   });
@@ -260,7 +288,8 @@ function render() {
     infoRow.append(link); left.append(infoRow);
     const tagNames = tags.filter(t => monitor.tagIds?.includes(t.id)).map(t => t.name);
     left.append(el("div", "meta", new URL(monitor.url).hostname+(monitor.selector ? " · 部分" : " · 全体")+(tagNames.length ? " · "+tagNames.join(", ") : "")+(monitor.notificationsEnabled === false ? " · 通知OFF" : "")));
-    const summary = monitor.status === "error" ? monitor.error : monitor.text === null ? "初回の確認待ち" : monitor.text || "（空のテキスト）";
+    const isVerification = monitor.pausedReason === "verification" || monitor.status === "verification";
+    const summary = monitor.status === "error" || isVerification ? monitor.error : monitor.text === null ? "初回の確認待ち" : monitor.text || "（空のテキスト）";
     const excerpt = el("div", "excerpt", String(summary || "").slice(0,260)); excerpt.title = String(summary || "").slice(0,1000);
     const changes = el("div", "change-count "+(unread ? "has-changes" : "no-change"), unread ? unread+" 件" : "—");
     const checked = el("div", "checked", shortDateText(monitor.lastCheckAt));
@@ -269,7 +298,9 @@ function render() {
     if (view === "trash") {
       actions.append(el("span", "status paused", "ごみ箱"), button("復元","restore",monitor.id,"row-button"), button("完全削除","deletePermanently",monitor.id,"row-button danger"));
     } else {
-      actions.append(el("span", "status "+(!monitor.enabled ? "paused" : monitor.status), !monitor.enabled ? "停止中" : monitor.status === "error" ? "エラー" : monitor.status === "new" ? "初回待ち" : "稼働中"));
+      const statusClass = isVerification ? "verification" : !monitor.enabled ? "paused" : monitor.status;
+      const statusLabel = isVerification ? "認証待ち" : !monitor.enabled ? "停止中" : monitor.status === "error" ? "エラー" : monitor.status === "new" ? "初回待ち" : "稼働中";
+      actions.append(el("span", "status "+statusClass, statusLabel));
       actions.append(button("確認","check",monitor.id,"row-button"),button(monitor.enabled ? "停止" : "再開","toggle",monitor.id,"row-button"),button("複製","duplicate",monitor.id,"row-button"),button("編集","edit",monitor.id,"row-button"));
     }
     main.append(left, excerpt, changes, checked, interval, actions); card.append(main); list.append(card);
@@ -351,6 +382,20 @@ document.addEventListener("click", async event => {
   const target = event.target.closest("button[data-action]");
   if (!target) return;
   const { action, id } = target.dataset;
+  if (action === "openVerification") {
+    chrome.tabs.create({ url: target.dataset.url, active: true }).catch(error => showToast(error.message, true));
+    return;
+  }
+  if (action === "resumeVerification") {
+    const host = target.dataset.host;
+    target.disabled = true;
+    try {
+      const result = await send("resumeVerification", { host });
+      await refresh();
+      showToast(`${host} の監視 ${result.resumed} 件を再開しました（約 1 分以内に確認します）`);
+    } catch (error) { showToast(error.message, true); await refresh(); }
+    return;
+  }
   if (action === "viewTag") { navigate("tag", id); return; }
   if (action === "createTagInEditor") {
     const form = target.closest(".edit-form");
@@ -401,7 +446,8 @@ document.addEventListener("click", async event => {
     } else if (action === "check") {
       target.disabled = true; target.textContent = "…";
       const checked = await send("check", { id }); await refresh();
-      showToast(checked.status === "error" ? checked.error : "確認が完了しました", checked.status === "error");
+      const isIssue = checked.status === "error" || checked.status === "verification";
+      showToast(isIssue ? checked.error : "確認が完了しました", isIssue);
     } else if (action === "openPicker") {
       target.disabled = true; target.textContent = "ページを開いています…";
       await send("openPicker", { id });

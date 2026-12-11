@@ -49,3 +49,72 @@ globalThis.__openWebMonitorExtract = (selector, ignoreSelectors = []) => {
     ignoredCount: ignoredElements.size
   };
 };
+
+globalThis.__openWebMonitorInspectChallenge = () => {
+  const isVisible = (element) => {
+    if (!element) return false;
+    for (let current = element; current && current.nodeType === 1; current = current.parentElement) {
+      const style = getComputedStyle(current);
+      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") return false;
+    }
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+
+  const strongMarkers = [];
+  const checkMarker = (selector, label) => {
+    try { if (document.querySelector(selector)) strongMarkers.push(label); } catch { /* ignore */ }
+  };
+
+  checkMarker('#challenge-form, #cf-challenge-running, #challenge-running, #challenge-stage, .cf-browser-verification, #cf-please-wait, form[action*="__cf_chl_"], form[action*="/cdn-cgi/l/chk_"], input[name="cf_chl_tk"], input[name="cf_chl_opt"], meta[http-equiv="refresh"][content*="__cf_chl_"]', "Cloudflare");
+  checkMarker('form[action*="/errors/validateCaptcha"], input#captchacharacters', "Amazon CAPTCHA");
+  checkMarker("#px-captcha, #px-captcha-wrapper", "PerimeterX");
+  checkMarker('iframe[src*="captcha-delivery.com"]', "DataDome");
+  checkMarker('iframe[src*="_Incapsula_Resource"], #main-iframe[src*="Incapsula"]', "Imperva");
+  checkMarker("awswaf-captcha", "AWS WAF");
+  if (document.querySelector("#captcha-container") && document.querySelector('script[src*="awswaf.com"]')) {
+    strongMarkers.push("AWS WAF");
+  }
+  if (location.pathname.startsWith("/sorry") && document.querySelector('form#captcha-form, .g-recaptcha, iframe[src*="recaptcha"]')) {
+    strongMarkers.push("Google CAPTCHA");
+  }
+
+  let hasVisibleCaptchaWidget = false;
+  const widgetSelectors = [
+    ".cf-turnstile",
+    'iframe[src*="challenges.cloudflare.com"]',
+    ".h-captcha",
+    'iframe[src*="hcaptcha.com"]',
+    '.g-recaptcha:not([data-size="invisible"])',
+    'iframe[src*="recaptcha/api2/anchor"]',
+    'iframe[src*="recaptcha/enterprise/anchor"]',
+    'iframe[src*="arkoselabs.com"]',
+    'iframe[src*="funcaptcha.com"]',
+    ".geetest_captcha",
+    ".geetest_holder",
+    'form[action*="captcha" i]',
+    'input[name*="captcha" i]'
+  ];
+  for (const selector of widgetSelectors) {
+    let nodes = [];
+    try { nodes = [...document.querySelectorAll(selector)]; } catch { continue; }
+    for (const node of nodes) {
+      if (node.closest(".grecaptcha-badge")) continue;
+      if (node.tagName === "IFRAME" && /size=invisible/i.test(node.getAttribute("src") || "")) continue;
+      if (isVisible(node)) { hasVisibleCaptchaWidget = true; break; }
+    }
+    if (hasVisibleCaptchaWidget) break;
+  }
+
+  const rawBody = String(document.body?.innerText || "").replace(/\s+/g, " ").trim();
+  const hasPasswordInput = Boolean(document.querySelector('input[type="password"]'));
+  return {
+    url: location.href,
+    title: document.title || "",
+    bodyText: rawBody.slice(0, 4000),
+    bodyTextLength: rawBody.length,
+    strongMarkers,
+    hasVisibleCaptchaWidget,
+    hasPasswordInput
+  };
+};
