@@ -4,6 +4,7 @@ const banner = document.querySelector("#reload-banner");
 const status = document.querySelector("#settings-status");
 const checkMode = document.querySelector("#check-mode");
 const concurrency = document.querySelector("#scan-concurrency");
+const verificationPause = document.querySelector("#verification-pause");
 function stale() {
   banner.hidden = false;
   status.textContent = "拡張機能を再読み込みしてください。";
@@ -21,9 +22,10 @@ async function send(type, payload = {}) {
 async function load() {
   try {
     const capabilities = await send("getCapabilities");
-    if (capabilities?.protocol !== 4) { stale(); return; }
+    if (capabilities?.protocol !== 5) { stale(); return; }
     checkMode.value = await send("getCheckMode");
     concurrency.value = await send("getScanConcurrency");
+    verificationPause.checked = await send("getVerificationPauseEnabled");
   } catch (error) { if (!banner.hidden) return; status.textContent = error.message; }
 }
 checkMode.addEventListener("change", async () => {
@@ -34,6 +36,12 @@ concurrency.addEventListener("change", async () => {
   try {
     const count = cleanConcurrency(concurrency.value);
     concurrency.value = await send("setScanConcurrency", { count });
+    status.textContent = "保存しました";
+  } catch (error) { status.textContent = error.message; if (banner.hidden) await load(); }
+});
+verificationPause.addEventListener("change", async () => {
+  try {
+    verificationPause.checked = await send("setVerificationPauseEnabled", { enabled: verificationPause.checked });
     status.textContent = "保存しました";
   } catch (error) { status.textContent = error.message; if (banner.hidden) await load(); }
 });

@@ -3,11 +3,12 @@ import { cleanUrl, siteHost, detectHumanVerification, cleanInterval, cleanConcur
 const ALARM = "scan-due-monitors";
 const CHECK_MODE_KEY = "checkMode";
 const SCAN_CONCURRENCY_KEY = "scanConcurrency";
+const VERIFICATION_PAUSE_KEY = "verificationPauseEnabled";
 const CHECK_MODES = new Set(["pinned-tab", "window"]);
 const running = new Map();
 const TAGS_KEY = "tags";
 const BATCH_KEY = "batchCheckJob";
-const PROTOCOL_VERSION = 4;
+const PROTOCOL_VERSION = 5;
 let scanInProgress = false;
 let batchInProgress = false;
 let activeChecks = 0;
@@ -75,6 +76,21 @@ async function getScanConcurrency() {
   try { return cleanConcurrency(value); } catch { return 4; }
 }
 
+async function getVerificationPauseEnabled() {
+  const value = (await chrome.storage.local.get(VERIFICATION_PAUSE_KEY))[VERIFICATION_PAUSE_KEY];
+  return value !== false;
+}
+
+function getTimings() {
+  const overrides = globalThis.__openWebMonitorTimings || {};
+  return {
+    tabSettleMs: overrides.tabSettleMs ?? 1200,
+    selectorWaitMs: overrides.selectorWaitMs ?? 3000,
+    challengeWaitMs: overrides.challengeWaitMs ?? 15000,
+    challengePollMs: overrides.challengePollMs ?? 1000
+  };
+}
+
 function cleanTagIds(value) {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new Error("タグの形式が無効です");
@@ -129,11 +145,12 @@ async function waitForTab(tabId) {
       chrome.tabs.onRemoved.addListener(removed);
       chrome.tabs.get(tabId).then(current => { if (current.status === "complete") finish(); }).catch(finish);
     });
-  await new Promise(resolve => setTimeout(resolve, 1200));
+  await new Promise(resolve => setTimeout(resolve, getTimings().tabSettleMs));
 }
 
 async function loadInTab(url, selector, ignoreSelectors) {
-  const mode = await getCheckMode();
+  const [mode, verificationPauseEnabled] = await Promise.all([getCheckMode(), getVerificationPauseEnabled()]);
+  const timings = getTimings();
   let tabId;
   let windowId;
   try {
@@ -147,15 +164,15 @@ async function loadInTab(url, selector, ignoreSelectors) {
     }
     if (tabId === undefined) throw new Error("監視用タブを開けませんでした");
     await waitForTab(tabId);
-    const extractOnce = async () => {
+    const extractOnce = async (waitForSelectorMs = timings.selectorWaitMs) => {
       await chrome.scripting.executeScript({ target: { tabId }, files: ["extract.js"] });
       const result = await chrome.scripting.executeScript({
         target: { tabId },
-        func: async (include, ignore) => {
+        func: async (include, ignore, waitMs = 3000) => {
           const inspect = () => typeof globalThis.__openWebMonitorInspectChallenge === "function"
             ? globalThis.__openWebMonitorInspectChallenge()
             : null;
-          const deadline = Date.now() + 3000;
+          const deadline = Date.now() + waitMs;
           while (true) {
             try {
               const page = globalThis.__openWebMonitorExtract(include, ignore);
@@ -171,29 +188,46 @@ async function loadInTab(url, selector, ignoreSelectors) {
             }
           }
         },
-        args: [selector, ignoreSelectors || []]
+        args: [selector, ignoreSelectors || [], waitForSelectorMs]
       });
       if (result[0]?.error) throw new Error(result[0].error.message);
       const extraction = result[0]?.result;
       if (!extraction) throw new Error("ページの内容を取得できませんでした");
       return extraction;
     };
-    let extraction = await extractOnce();
-    let verification = detectHumanVerification(extraction.challenge);
-    if (verification && extraction.ok) {
-      // Allow brief automatic JS challenges to settle before pausing the site.
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      const tab = await chrome.tabs.get(tabId);
-      if (tab?.status !== "complete") await waitForTab(tabId);
+    const extractWithRetry = async (waitForSelectorMs = timings.selectorWaitMs) => {
       try {
-        extraction = await extractOnce();
-      } catch {
+        return await extractOnce(waitForSelectorMs);
+      } catch (error) {
+        if (error?.message === "タブが閉じられました") throw error;
         await waitForTab(tabId);
-        extraction = await extractOnce();
+        return await extractOnce(waitForSelectorMs);
       }
-      verification = detectHumanVerification(extraction.challenge);
+    };
+    let extraction = await extractWithRetry(timings.selectorWaitMs);
+    if (verificationPauseEnabled) {
+      let verification = detectHumanVerification(extraction.challenge);
+      if (verification?.autoSettle) {
+        // Wait for loading/JS challenges (e.g. "Checking now...", "Just a moment...") to redirect to the real page.
+        const settleDeadline = Date.now() + timings.challengeWaitMs;
+        while (Date.now() < settleDeadline) {
+          await new Promise(resolve => setTimeout(resolve, timings.challengePollMs));
+          const tab = await chrome.tabs.get(tabId);
+          if (tab?.status !== "complete") await waitForTab(tabId);
+          extraction = await extractWithRetry(0);
+          verification = detectHumanVerification(extraction.challenge);
+          if (!verification) {
+            if (!extraction.ok) {
+              extraction = await extractWithRetry(timings.selectorWaitMs);
+              verification = detectHumanVerification(extraction.challenge);
+            }
+            if (!verification) break;
+          }
+          if (verification && !verification.autoSettle) break;
+        }
+      }
+      if (verification) throw new VerificationRequiredError(verification);
     }
-    if (verification) throw new VerificationRequiredError(verification);
     if (!extraction.ok) throw new Error(extraction.message || "ページの内容を取得できませんでした");
     return extraction.page;
   } finally {
@@ -644,6 +678,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       }
       case "getCheckMode": return await getCheckMode();
       case "getScanConcurrency": return await getScanConcurrency();
+      case "getVerificationPauseEnabled": return await getVerificationPauseEnabled();
+      case "setVerificationPauseEnabled": {
+        const enabled = Boolean(message.enabled);
+        await chrome.storage.local.set({ [VERIFICATION_PAUSE_KEY]: enabled });
+        return enabled;
+      }
       case "setScanConcurrency": {
         const count = cleanConcurrency(message.count);
         await chrome.storage.local.set({ [SCAN_CONCURRENCY_KEY]: count });

@@ -66,7 +66,8 @@ globalThis.__openWebMonitorInspectChallenge = () => {
     try { if (document.querySelector(selector)) strongMarkers.push(label); } catch { /* ignore */ }
   };
 
-  checkMarker('#challenge-form, #cf-challenge-running, #challenge-running, #challenge-stage, .cf-browser-verification, #cf-please-wait, form[action*="__cf_chl_"], form[action*="/cdn-cgi/l/chk_"], input[name="cf_chl_tk"], input[name="cf_chl_opt"], meta[http-equiv="refresh"][content*="__cf_chl_"]', "Cloudflare");
+  checkMarker('#cf-challenge-running, #challenge-running, #challenge-stage, .cf-browser-verification, #cf-please-wait, form[action*="__cf_chl_"], form[action*="/cdn-cgi/l/chk_"], input[name="cf_chl_tk"], input[name="cf_chl_opt"], meta[http-equiv="refresh"][content*="__cf_chl_"]', "Cloudflare");
+  checkMarker('#challenge-form, [data-captcha-widget]', "ボット確認");
   checkMarker('form[action*="/errors/validateCaptcha"], input#captchacharacters', "Amazon CAPTCHA");
   checkMarker("#px-captcha, #px-captcha-wrapper", "PerimeterX");
   checkMarker('iframe[src*="captcha-delivery.com"]', "DataDome");
@@ -81,6 +82,7 @@ globalThis.__openWebMonitorInspectChallenge = () => {
 
   let hasVisibleCaptchaWidget = false;
   const widgetSelectors = [
+    "[data-captcha-widget]",
     ".cf-turnstile",
     'iframe[src*="challenges.cloudflare.com"]',
     ".h-captcha",

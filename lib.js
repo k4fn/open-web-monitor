@@ -29,9 +29,10 @@ const CHALLENGE_TITLE_PATTERNS = [
   /\bpardon our interruption\b/i,
   /\bverify (?:that )?you(?:'re| are) (?:a )?human\b/i,
   /\bare you a (?:robot|human)\b/i,
-  /\bsecurity check\b/i,
+  /\bsecurity check(?:point)?\b/i,
   /\baccess to this page has been denied\b/i,
   /\bddos-guard\b/i,
+  /\bmaking sure you(?:'re| are) not a bot\b/i,
   /しばらくお待ちください/,
   /人間であることを確認/,
   /人間かどうか/,
@@ -39,6 +40,36 @@ const CHALLENGE_TITLE_PATTERNS = [
   /セキュリティ(?:確認|チェック)/,
   /アクセス(?:確認|制限)/,
   /画像認証/
+];
+
+const LOADING_CHECK_TITLE_PATTERNS = [
+  /^just a moment\.{0,3}$/i,
+  /^checking(?:\s+now|\s+your\s+browser|\s+connection)?\.{0,3}$/i,
+  /^verifying(?:\s+your\s+browser|\s+your\s+connection|\s+you\s+are\s+human)?\.{0,3}$/i,
+  /^please wait\.{0,3}$/i,
+  /\bvercel security checkpoint\b/i,
+  /\bmaking sure you(?:'re| are) not a bot\b/i,
+  /\bddos-guard\b/i,
+  /^(?:ブラウザ|アクセス)?確認中\.{0,3}$/,
+  /^しばらくお待ちください\.{0,3}$/
+];
+
+const LOADING_CHECK_BODY_PATTERNS = [
+  /\bchecking now\.{0,3}\b/i,
+  /\bchecking your browser\b/i,
+  /\bchecking if the site connection is secure\b/i,
+  /\bneeds to review the security of your connection\b/i,
+  /\bverifying (?:your browser|your connection|you(?:'re| are) (?:a )?human|that you(?:'re| are) (?:a )?human)\b/i,
+  /\bwe(?:'re| are) verifying your browser\b/i,
+  /\bverification successful\b/i,
+  /\bwaiting for .+ to respond\.{0,3}\b/i,
+  /\bplease wait while we (?:check|verify|redirect)\b/i,
+  /\bmaking sure you(?:'re| are) not a bot\b/i,
+  /\bredirecting(?:\s+you)?\s+to\b/i,
+  /ブラウザを確認しています/,
+  /アクセスを確認しています/,
+  /接続の安全性を確認しています/,
+  /セキュリティチェックを実行中/
 ];
 
 const STRONG_BODY_PATTERNS = [
@@ -63,21 +94,33 @@ const STRONG_BODY_PATTERNS = [
 ];
 
 const SUPPORTING_BODY_PATTERNS = [
-  /\b(?:captcha|recaptcha|hcaptcha|turnstile|cloudflare|challenge|robot|bot|human|verify|security|browser|cookie|javascript|denied|interruption)\b/i,
-  /認証|確認|ロボット|ボット|人間|セキュリティ|アクセス|パズル|スライダー|画像/
+  /\b(?:captcha|recaptcha|hcaptcha|turnstile|cloudflare|challenge|robot|bot|human|verify|verifying|checking|security|browser|cookie|javascript|denied|interruption|redirect|moment|wait)\b/i,
+  /認証|確認|ロボット|ボット|人間|セキュリティ|アクセス|パズル|スライダー|画像|ブラウザ|お待ち|転送|リダイレクト/
 ];
+
+const MANUAL_ONLY_MARKERS = new Set(["Amazon CAPTCHA", "Google CAPTCHA"]);
 
 export function detectHumanVerification(snapshot) {
   if (!snapshot || typeof snapshot !== "object") return null;
   const markers = Array.isArray(snapshot.strongMarkers) ? snapshot.strongMarkers.filter(Boolean) : [];
   if (markers.length) {
-    return { reason: `人間確認ページを検出しました (${markers[0]})` };
+    const manualOnly = markers.some(marker => MANUAL_ONLY_MARKERS.has(marker));
+    return {
+      kind: manualOnly ? "verification" : "checking",
+      autoSettle: !manualOnly,
+      reason: `人間確認ページを検出しました (${markers[0]})`
+    };
   }
   const url = String(snapshot.url || "");
   try {
     const pathname = new URL(url).pathname;
     if (CHALLENGE_URL_PATTERNS.some(pattern => pattern.test(pathname))) {
-      return { reason: "人間確認ページを検出しました" };
+      const manualOnly = /\/errors\/validatecaptcha\b|^\/sorry(?:\/|$)/i.test(pathname);
+      return {
+        kind: manualOnly ? "verification" : "checking",
+        autoSettle: !manualOnly,
+        reason: "人間確認ページを検出しました"
+      };
     }
   } catch { /* ignore invalid url */ }
 
@@ -87,20 +130,50 @@ export function detectHumanVerification(snapshot) {
   const hasVisibleWidget = Boolean(snapshot.hasVisibleCaptchaWidget);
   const hasPasswordInput = Boolean(snapshot.hasPasswordInput);
 
+  if (!hasPasswordInput && bodyLength <= 600 && LOADING_CHECK_BODY_PATTERNS.some(pattern => pattern.test(bodyText))) {
+    return {
+      kind: "checking",
+      autoSettle: true,
+      reason: "アクセス確認画面（読み込み中）を検出しました"
+    };
+  }
+
+  if (!hasPasswordInput && bodyLength <= 600 && LOADING_CHECK_TITLE_PATTERNS.some(pattern => pattern.test(title))) {
+    if (hasVisibleWidget || bodyLength <= 150 || SUPPORTING_BODY_PATTERNS.some(pattern => pattern.test(bodyText))) {
+      return {
+        kind: "checking",
+        autoSettle: true,
+        reason: `アクセス確認画面を検出しました (${title.slice(0, 40)})`
+      };
+    }
+  }
+
   if (bodyLength <= 2500 && CHALLENGE_TITLE_PATTERNS.some(pattern => pattern.test(title))) {
     if (hasVisibleWidget || bodyLength <= 200 || SUPPORTING_BODY_PATTERNS.some(pattern => pattern.test(bodyText))) {
-      return { reason: `人間確認ページを検出しました (${title.slice(0, 40)})` };
+      return {
+        kind: "verification",
+        autoSettle: true,
+        reason: `人間確認ページを検出しました (${title.slice(0, 40)})`
+      };
     }
   }
 
   if (hasVisibleWidget && !hasPasswordInput && bodyLength <= 2000) {
     if (bodyLength <= 600 || SUPPORTING_BODY_PATTERNS.some(pattern => pattern.test(bodyText))) {
-      return { reason: "CAPTCHA 認証を検出しました" };
+      return {
+        kind: "verification",
+        autoSettle: true,
+        reason: "CAPTCHA 認証を検出しました"
+      };
     }
   }
 
   if (!hasPasswordInput && bodyLength <= 1500 && STRONG_BODY_PATTERNS.some(pattern => pattern.test(bodyText))) {
-    return { reason: "人間確認ページを検出しました" };
+    return {
+      kind: "verification",
+      autoSettle: true,
+      reason: "人間確認ページを検出しました"
+    };
   }
 
   return null;

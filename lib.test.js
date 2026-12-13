@@ -116,6 +116,40 @@ test("detectHumanVerification catches challenge gates without false positives on
     hasPasswordInput: false
   }));
 
+  const checkingNow = detectHumanVerification({
+    url: "https://shop.example.com/item/4",
+    title: "Checking now...",
+    bodyText: "Checking now... Please wait while we check your browser.",
+    bodyTextLength: 56,
+    strongMarkers: [],
+    hasVisibleCaptchaWidget: false,
+    hasPasswordInput: false
+  });
+  assert.equal(checkingNow?.kind, "checking");
+  assert.equal(checkingNow?.autoSettle, true);
+
+  const sentinelWaiting = detectHumanVerification({
+    url: "https://shop.example.com/threads/test",
+    title: "Just a moment...",
+    bodyText: "shop.example.com Verification successful Waiting for shop.example.com to respond...",
+    bodyTextLength: 83,
+    strongMarkers: ["ボット確認"],
+    hasVisibleCaptchaWidget: false,
+    hasPasswordInput: false
+  });
+  assert.equal(sentinelWaiting?.autoSettle, true);
+
+  const amazonManual = detectHumanVerification({
+    url: "https://shop.example.com/errors/validateCaptcha",
+    title: "Robot Check",
+    bodyText: "Type the characters you see in this image",
+    bodyTextLength: 41,
+    strongMarkers: ["Amazon CAPTCHA"],
+    hasVisibleCaptchaWidget: true,
+    hasPasswordInput: false
+  });
+  assert.equal(amazonManual?.autoSettle, false);
+
   // Normal long article mentioning Cloudflare and CAPTCHA should not trigger.
   assert.equal(detectHumanVerification({
     url: "https://blog.example.com/security-post",
