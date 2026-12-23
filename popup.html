@@ -2,13 +2,25 @@
 <html lang="ja">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="style.css"><title>Open Web Monitor</title></head>
 <body class="popup">
-  <header class="popup-head"><span class="mark" aria-hidden="true"></span><div><strong>Open Web Monitor</strong><small>ページの変更をローカルで監視</small></div></header>
+  <header class="popup-head">
+    <span class="mark" aria-hidden="true"></span>
+    <div><strong>Open Web Monitor</strong><small>ページの変更をローカルで監視</small></div>
+  </header>
   <section id="verification-alert" class="verification-alert" role="alert" hidden></section>
+  <button id="unread-shortcut" class="unread-shortcut" type="button" hidden></button>
   <div id="current" class="current">現在のページを確認中…</div>
-  <button id="whole" class="primary wide">ページ全体を監視</button>
-  <button id="pick" class="secondary wide">ページ内の部分を選択</button>
-  <section id="existing" class="existing" hidden><h2>このページの監視 <span id="existing-count"></span></h2><div id="existing-list"></div></section>
-  <button id="dashboard" class="text-button wide">監視一覧を開く ↗</button>
+  <div class="popup-actions">
+    <button id="whole" class="primary wide">ページ全体を監視</button>
+    <button id="pick" class="secondary wide">ページ内の部分を選択</button>
+  </div>
+  <section id="existing" class="existing" hidden>
+    <h2>このページの監視 <span id="existing-count"></span></h2>
+    <div id="existing-list"></div>
+  </section>
+  <footer class="popup-footer">
+    <button id="dashboard" class="text-button" type="button">監視一覧を開く ↗</button>
+    <button id="open-settings" class="text-button" type="button">設定 ⚙</button>
+  </footer>
   <p id="message" class="message" role="status"></p>
   <script type="module" src="popup.js"></script>
 </body>

@@ -220,6 +220,14 @@ export function cleanConcurrency(value) {
   return count;
 }
 
+export function cleanSiteDelaySeconds(value) {
+  const seconds = Number(value);
+  if (!Number.isInteger(seconds) || seconds < 0 || seconds > 300) {
+    throw new Error("同一サイトの待機時間は 0〜300 秒の整数で指定してください");
+  }
+  return seconds;
+}
+
 export async function runWithConcurrency(items, limit, task) {
   let next = 0;
   const errors = [];
@@ -276,6 +284,26 @@ export function difference(before, after) {
   return {
     before: before.slice(start, oldEnd).slice(0, 1500),
     after: after.slice(start, newEnd).slice(0, 1500)
+  };
+}
+
+export function differenceWithContext(before, after, contextChars = 48) {
+  let start = 0;
+  while (start < before.length && start < after.length && before[start] === after[start]) start++;
+  let oldEnd = before.length;
+  let newEnd = after.length;
+  while (oldEnd > start && newEnd > start && before[oldEnd - 1] === after[newEnd - 1]) {
+    oldEnd--;
+    newEnd--;
+  }
+  const prefixStart = Math.max(0, start - contextChars);
+  const suffixBefore = before.slice(oldEnd, oldEnd + contextChars);
+  const suffixAfter = after.slice(newEnd, newEnd + contextChars);
+  return {
+    before: before.slice(start, oldEnd).slice(0, 1500),
+    after: after.slice(start, newEnd).slice(0, 1500),
+    prefix: (prefixStart > 0 ? "…" : "") + before.slice(prefixStart, start),
+    suffix: (suffixAfter || suffixBefore) + (newEnd + contextChars < after.length ? "…" : "")
   };
 }
 

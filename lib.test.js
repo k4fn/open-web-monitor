@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cleanUrl, siteHost, detectHumanVerification, verificationGroups, cleanInterval, cleanConcurrency, runWithConcurrency, intervalParts, intervalFromParts, intervalLabel, cleanIgnoreSelectors, normalizeText, difference, makeExportData } from "./lib.js";
+import { cleanUrl, siteHost, detectHumanVerification, verificationGroups, cleanInterval, cleanConcurrency, cleanSiteDelaySeconds, runWithConcurrency, intervalParts, intervalFromParts, intervalLabel, cleanIgnoreSelectors, normalizeText, difference, differenceWithContext, makeExportData } from "./lib.js";
 
 test("web URL only, without fragment", () => {
   assert.equal(cleanUrl("https://example.com/page#part"), "https://example.com/page");
@@ -38,6 +38,17 @@ test("ignored selectors accept multiple lines and reject oversized rules", () =>
 test("difference isolates changed middle content", () => {
   assert.deepEqual(difference("Price 100 yen", "Price 120 yen"), { before: "0", after: "2" });
   assert.deepEqual(difference("abc", "abc"), { before: "", after: "" });
+  assert.deepEqual(differenceWithContext("Price 100 yen", "Price 120 yen", 10), {
+    before: "0",
+    after: "2",
+    prefix: "Price 1",
+    suffix: "0 yen"
+  });
+  const longCtx = differenceWithContext("A".repeat(60) + "OLD" + "B".repeat(60), "A".repeat(60) + "NEW" + "B".repeat(60), 10);
+  assert.equal(longCtx.before, "OLD");
+  assert.equal(longCtx.after, "NEW");
+  assert.ok(longCtx.prefix.startsWith("…"));
+  assert.ok(longCtx.suffix.endsWith("…"));
 });
 
 test("all due monitors run within the selected concurrency, including beyond 24", async () => {
@@ -59,6 +70,12 @@ test("all due monitors run within the selected concurrency, including beyond 24"
   assert.equal(cleanConcurrency("4"), 4);
   assert.throws(() => cleanConcurrency(0));
   assert.throws(() => cleanConcurrency(1.5));
+  assert.equal(cleanSiteDelaySeconds(0), 0);
+  assert.equal(cleanSiteDelaySeconds("10"), 10);
+  assert.equal(cleanSiteDelaySeconds(300), 300);
+  assert.throws(() => cleanSiteDelaySeconds(-1));
+  assert.throws(() => cleanSiteDelaySeconds(1.5));
+  assert.throws(() => cleanSiteDelaySeconds(301));
 });
 
 test("export keeps notification preferences and defaults older records to on", () => {

@@ -1,16 +1,50 @@
-export function visibleMonitorsForView(monitors, { view, selectedTag, query = "", recentlyRead = new Set(), sort = "activity" }) {
+import { siteHost } from "./lib.js";
+
+export function monitorHosts(monitors) {
+  const counts = new Map();
+  for (const monitor of monitors) {
+    if (monitor.trashedAt) continue;
+    const host = siteHost(monitor.url);
+    if (!host) continue;
+    counts.set(host, (counts.get(host) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([host, count]) => ({ host, count }));
+}
+
+export function visibleMonitorsForView(monitors, {
+  view, selectedTag, query = "", recentlyRead = new Set(), sort = "activity", hostFilter = "", statusFilter = "all"
+}) {
   const needle = query.trim().toLowerCase();
+  const normalizedHost = hostFilter.trim().toLowerCase();
   return monitors.filter(monitor => {
-    if (!(monitor.title + " " + monitor.url + " " + (monitor.text || "")).toLowerCase().includes(needle)) return false;
+    if (!(monitor.title + " " + monitor.url + " " + (monitor.text || "") + " " + (monitor.error || "")).toLowerCase().includes(needle)) return false;
     if (view === "trash") return Boolean(monitor.trashedAt);
     if (monitor.trashedAt) return false;
+    if (normalizedHost && siteHost(monitor.url) !== normalizedHost) return false;
+    const isVerification = monitor.pausedReason === "verification" || monitor.status === "verification";
+    if (statusFilter === "active" && (!monitor.enabled || isVerification)) return false;
+    if (statusFilter === "paused" && (monitor.enabled || isVerification)) return false;
+    if (statusFilter === "verification" && !isVerification) return false;
+    if (statusFilter === "error" && monitor.status !== "error") return false;
     if (view === "unread") return monitor.history?.some(entry => !entry.read) || recentlyRead.has(monitor.id);
     if (view === "error") return monitor.status === "error";
+    if (view === "verification") return isVerification;
     if (view === "tag") return monitor.tagIds?.includes(selectedTag);
     return true;
   }).sort((a, b) => {
     if (sort === "name") return a.title.localeCompare(b.title, "ja");
     if (sort === "checked") return (b.lastCheckAt || 0) - (a.lastCheckAt || 0);
+    if (sort === "host") {
+      const hostDiff = siteHost(a.url).localeCompare(siteHost(b.url));
+      return hostDiff !== 0 ? hostDiff : a.title.localeCompare(b.title, "ja");
+    }
+    if (sort === "unread") {
+      const unreadA = (a.history || []).filter(entry => !entry.read).length;
+      const unreadB = (b.history || []).filter(entry => !entry.read).length;
+      if (unreadA !== unreadB) return unreadB - unreadA;
+    }
     return (b.history?.[0]?.at || b.createdAt) - (a.history?.[0]?.at || a.createdAt);
   });
 }

@@ -1,20 +1,23 @@
-import { cleanUrl, siteHost, detectHumanVerification, cleanInterval, cleanConcurrency, runWithConcurrency, cleanIgnoreSelectors, normalizeText, difference, monitorKey, isMonitorKey, MAX_HISTORY } from "./lib.js";
+import { cleanUrl, siteHost, detectHumanVerification, cleanInterval, cleanConcurrency, cleanSiteDelaySeconds, runWithConcurrency, cleanIgnoreSelectors, normalizeText, differenceWithContext, monitorKey, isMonitorKey, MAX_HISTORY } from "./lib.js";
 
 const ALARM = "scan-due-monitors";
 const CHECK_MODE_KEY = "checkMode";
 const SCAN_CONCURRENCY_KEY = "scanConcurrency";
 const VERIFICATION_PAUSE_KEY = "verificationPauseEnabled";
+const SAME_SITE_DELAY_KEY = "sameSiteDelaySeconds";
 const CHECK_MODES = new Set(["pinned-tab", "window"]);
 const running = new Map();
 const TAGS_KEY = "tags";
 const BATCH_KEY = "batchCheckJob";
-const PROTOCOL_VERSION = 5;
+const PROTOCOL_VERSION = 6;
 let scanInProgress = false;
 let batchInProgress = false;
 let activeChecks = 0;
 const checkWaiters = [];
 let batchProgressWrite = Promise.resolve();
 let verificationPauseQueue = Promise.resolve();
+const siteChains = new Map();
+const siteLastFinishedAt = new Map();
 
 class VerificationRequiredError extends Error {
   constructor(verification) {
@@ -81,14 +84,54 @@ async function getVerificationPauseEnabled() {
   return value !== false;
 }
 
+async function getSameSiteDelaySeconds() {
+  const value = (await chrome.storage.local.get(SAME_SITE_DELAY_KEY))[SAME_SITE_DELAY_KEY];
+  if (value === undefined) return 0;
+  try { return cleanSiteDelaySeconds(value); } catch { return 0; }
+}
+
 function getTimings() {
   const overrides = globalThis.__openWebMonitorTimings || {};
   return {
     tabSettleMs: overrides.tabSettleMs ?? 1200,
     selectorWaitMs: overrides.selectorWaitMs ?? 3000,
     challengeWaitMs: overrides.challengeWaitMs ?? 15000,
-    challengePollMs: overrides.challengePollMs ?? 1000
+    challengePollMs: overrides.challengePollMs ?? 1000,
+    siteDelayUnitMs: overrides.siteDelayUnitMs ?? 1000
   };
+}
+
+async function withSiteCooldown(id, task) {
+  const initial = await getMonitor(id);
+  if (!initial || !initial.enabled || initial.trashedAt) return initial;
+  const delaySeconds = await getSameSiteDelaySeconds();
+  const host = siteHost(initial.url);
+  if (!host || delaySeconds <= 0) return await task();
+
+  const previous = siteChains.get(host) || Promise.resolve();
+  const run = previous.catch(() => {}).then(async () => {
+    const beforeWait = await getMonitor(id);
+    if (!beforeWait || !beforeWait.enabled || beforeWait.trashedAt) return beforeWait;
+    const latestDelayMs = (await getSameSiteDelaySeconds()) * getTimings().siteDelayUnitMs;
+    const lastFinished = siteLastFinishedAt.get(host) || 0;
+    const remaining = lastFinished + latestDelayMs - Date.now();
+    if (remaining > 0) {
+      await new Promise(resolve => setTimeout(resolve, remaining));
+    }
+    const afterWait = await getMonitor(id);
+    if (!afterWait || !afterWait.enabled || afterWait.trashedAt) return afterWait;
+    try {
+      return await task();
+    } finally {
+      siteLastFinishedAt.set(host, Date.now());
+    }
+  });
+  const tail = run.catch(() => {});
+  siteChains.set(host, tail);
+  tail.finally(() => {
+    if (siteChains.get(host) === tail) siteChains.delete(host);
+  });
+  return await run;
 }
 
 function cleanTagIds(value) {
@@ -348,7 +391,7 @@ function pauseSiteForVerification(triggerMonitor, verification, checkedAt) {
 
 async function checkMonitor(id) {
   if (running.has(id)) return running.get(id);
-  const promise = withCheckSlot(async () => {
+  const promise = withSiteCooldown(id, () => withCheckSlot(async () => {
     const monitor = await getMonitor(id);
     if (!monitor || !monitor.enabled || monitor.trashedAt) return monitor;
     const checkedAt = Date.now();
@@ -360,8 +403,16 @@ async function checkMonitor(id) {
       if (!latest.enabled && latest.pausedReason === "verification") return latest;
       let notificationMessage = null;
       if (latest.text !== null && latest.text !== text) {
-        const delta = difference(latest.text, text);
-        latest.history.unshift({ id: crypto.randomUUID(), at: Date.now(), before: delta.before, after: delta.after, read: false });
+        const delta = differenceWithContext(latest.text, text);
+        latest.history.unshift({
+          id: crypto.randomUUID(),
+          at: Date.now(),
+          before: delta.before,
+          after: delta.after,
+          prefix: delta.prefix,
+          suffix: delta.suffix,
+          read: false
+        });
         latest.history = latest.history.slice(0, MAX_HISTORY);
         notificationMessage = (delta.after || "内容が削除されました").slice(0, 180);
       }
@@ -401,7 +452,7 @@ async function checkMonitor(id) {
     }
     await updateBadge();
     return await getMonitor(id);
-  });
+  }));
   running.set(id, promise);
   try { return await promise; } finally { running.delete(id); }
 }
@@ -428,6 +479,8 @@ async function resumeBatch() {
     if (!job || job.status !== "running") return;
     const pending = job.ids.filter(id => !job.completed[id]);
     await runWithConcurrency(pending, await getScanConcurrency(), async id => {
+      const currentJob = await getBatchJob();
+      if (!currentJob || currentJob.id !== job.id || currentJob.status !== "running") return;
       const item = await getMonitor(id);
       let failed = false;
       if (item?.enabled && !item.trashedAt) {
@@ -443,7 +496,7 @@ async function resumeBatch() {
         latest.completed[id] = { failed, at: Date.now() };
         latest.done = Object.keys(latest.completed).length;
         latest.failed = Object.values(latest.completed).filter(value => value.failed).length;
-        if (latest.done >= latest.ids.length) latest.status = "done";
+        if (latest.status === "running" && latest.done >= latest.ids.length) latest.status = "done";
         await chrome.storage.local.set({ [BATCH_KEY]: latest });
       });
       await batchProgressWrite;
@@ -646,6 +699,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         return { deleted: ids.length };
       }
       case "startBatch": return await startBatch(message.scope, message.ids);
+      case "cancelBatch": {
+        const current = await getBatchJob();
+        if (!current || current.status !== "running") return current;
+        current.status = "cancelled";
+        await chrome.storage.local.set({ [BATCH_KEY]: current });
+        return current;
+      }
       case "createTag": {
         const name = String(message.name || "").trim().slice(0, 80);
         if (!name) throw new Error("タグ名を入力してください");
@@ -683,6 +743,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const enabled = Boolean(message.enabled);
         await chrome.storage.local.set({ [VERIFICATION_PAUSE_KEY]: enabled });
         return enabled;
+      }
+      case "getSameSiteDelaySeconds": return await getSameSiteDelaySeconds();
+      case "setSameSiteDelaySeconds": {
+        const seconds = cleanSiteDelaySeconds(message.seconds);
+        await chrome.storage.local.set({ [SAME_SITE_DELAY_KEY]: seconds });
+        return seconds;
       }
       case "setScanConcurrency": {
         const count = cleanConcurrency(message.count);
@@ -805,6 +871,23 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (!monitor) return false;
         monitor.history = monitor.history.map(entry => ({ ...entry, read: true }));
         await saveMonitor(monitor); await updateBadge(); return true;
+      }
+      case "markAllRead": {
+        const idSet = Array.isArray(message.ids) ? new Set(message.ids.map(String)) : null;
+        const targets = (await allMonitors()).filter(item =>
+          !item.trashedAt &&
+          (!idSet || idSet.has(item.id)) &&
+          (item.history || []).some(entry => !entry.read)
+        );
+        if (!targets.length) return { updated: 0 };
+        const entries = {};
+        for (const monitor of targets) {
+          monitor.history = (monitor.history || []).map(entry => ({ ...entry, read: true }));
+          entries[monitorKey(monitor.id)] = monitor;
+        }
+        await chrome.storage.local.set(entries);
+        await updateBadge();
+        return { updated: targets.length };
       }
       case "import": return await importData(message.items);
       default: throw new Error("不明な操作です");

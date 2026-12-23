@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { visibleMonitorsForView, openMonitorLinks, selectableMonitorIds } from "./watchlist.js";
+import { visibleMonitorsForView, openMonitorLinks, selectableMonitorIds, monitorHosts } from "./watchlist.js";
 
 test("visible links follow the current screen and search", () => {
   const items = [
@@ -40,4 +40,25 @@ test("open all continues after a failed tab and only marks opened unread links",
   assert.deepEqual(read, ["a"]);
   assert.deepEqual(faded, ["a", "c"]);
   assert.deepEqual(result, { opened: 2, failed: 1, readFailed: 0 });
+});
+
+test("host and status filters, verification view, and new sort modes work as expected", () => {
+  const items = [
+    { id: "1", title: "Zeta", url: "https://shop.example/1", enabled: true, status: "ok", history: [{ read: false, at: 10 }, { read: false, at: 5 }], createdAt: 1 },
+    { id: "2", title: "Alpha", url: "https://shop.example/2", enabled: false, pausedReason: "verification", status: "verification", history: [], createdAt: 2 },
+    { id: "3", title: "Beta", url: "https://blog.example/1", enabled: false, status: "ok", history: [{ read: false, at: 20 }], createdAt: 3 },
+    { id: "4", title: "Trashed", url: "https://blog.example/2", enabled: true, status: "ok", history: [], trashedAt: 99, createdAt: 4 }
+  ];
+  assert.deepEqual(monitorHosts(items), [
+    { host: "shop.example", count: 2 },
+    { host: "blog.example", count: 1 }
+  ]);
+  const ids = (opts) => visibleMonitorsForView(items, opts).map(item => item.id);
+  assert.deepEqual(ids({ view: "verification" }), ["2"]);
+  assert.deepEqual(ids({ view: "all", hostFilter: "shop.example" }), ["1", "2"]);
+  assert.deepEqual(ids({ view: "all", statusFilter: "active" }), ["1"]);
+  assert.deepEqual(ids({ view: "all", statusFilter: "paused" }), ["3"]);
+  assert.deepEqual(ids({ view: "all", statusFilter: "verification" }), ["2"]);
+  assert.deepEqual(ids({ view: "all", sort: "host" }), ["3", "2", "1"]);
+  assert.deepEqual(ids({ view: "all", sort: "unread" }), ["1", "3", "2"]);
 });

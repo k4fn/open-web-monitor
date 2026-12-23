@@ -6,7 +6,8 @@ test("human verification supports toggle setting, auto-settle loading redirects,
     tabSettleMs: 10,
     selectorWaitMs: 40,
     challengeWaitMs: 300,
-    challengePollMs: 30
+    challengePollMs: 30,
+    siteDelayUnitMs: 25
   };
   const values = new Map();
   let handler;
@@ -14,6 +15,7 @@ test("human verification supports toggle setting, auto-settle loading redirects,
   const notifications = [];
   const clearedNotifications = [];
   const openedTabs = [];
+  const tabEvents = [];
   let tabId = 0;
   const tabUrls = new Map();
   const tabUpdatedListeners = new Set();
@@ -45,6 +47,7 @@ test("human verification supports toggle setting, auto-settle loading redirects,
         const id = ++tabId;
         tabUrls.set(id, options.url);
         openedTabs.push(options);
+        tabEvents.push({ type: "open", id, url: options.url, at: Date.now() });
         return { id };
       },
       async get(id) {
@@ -57,7 +60,9 @@ test("human verification supports toggle setting, auto-settle loading redirects,
         }
         return { id, status: "complete" };
       },
-      async remove() {}
+      async remove(id) {
+        tabEvents.push({ type: "close", id, url: tabUrls.get(id), at: Date.now() });
+      }
     },
     scripting: {
       async executeScript(injection) {
@@ -116,8 +121,9 @@ test("human verification supports toggle setting, auto-settle loading redirects,
   await import("./background.js");
   const request = (type, payload = {}) => new Promise(resolve => handler({ type, ...payload }, {}, resolve));
 
-  assert.deepEqual((await request("getCapabilities")).value, { protocol: 5 });
+  assert.deepEqual((await request("getCapabilities")).value, { protocol: 6 });
   assert.equal((await request("getVerificationPauseEnabled")).value, true);
+  assert.equal((await request("getSameSiteDelaySeconds")).value, 0);
 
   const siteA1 = (await request("create", { monitor: { url: "https://shop.example/item/1", title: "Item 1", selector: ".price", notificationsEnabled: false } })).value;
   const siteA2 = (await request("create", { monitor: { url: "https://shop.example/item/2", title: "Item 2" } })).value;
@@ -271,4 +277,41 @@ test("human verification supports toggle setting, auto-settle loading redirects,
   const verifyCountBeforeConcurrent = notifications.filter(item => item.id.startsWith("verify:")).length;
   await Promise.all([request("check", { id: siteA1.id }), request("check", { id: siteA2.id })]);
   assert.equal(notifications.filter(item => item.id.startsWith("verify:")).length - verifyCountBeforeConcurrent, 1);
+
+  // markAllRead marks unread history entries across specified monitors and cancelBatch halts a running job.
+  challengeHosts.clear();
+  await request("resumeVerification", { host: "shop.example" });
+  const beforeMark = (await request("list")).value.find(item => item.id === siteA1.id);
+  beforeMark.history.unshift({ id: "u1", at: Date.now(), before: "a", after: "b", read: false });
+  values.set("monitor:" + siteA1.id, beforeMark);
+  const marked = await request("markAllRead", { ids: [siteA1.id] });
+  assert.deepEqual(marked.value, { updated: 1 });
+  assert.ok((await request("list")).value.find(item => item.id === siteA1.id).history.every(entry => entry.read));
+
+  await request("setScanConcurrency", { count: 1 });
+  await request("startBatch", { scope: "all" });
+  const cancelled = await request("cancelBatch");
+  assert.equal(cancelled.value.status, "cancelled");
+
+  // Same-site cooldown serializes checks on the same host with the configured delay, while another host runs concurrently.
+  assert.equal((await request("setSameSiteDelaySeconds", { seconds: -1 })).ok, false);
+  assert.equal((await request("setSameSiteDelaySeconds", { seconds: 4 })).value, 4);
+  assert.equal((await request("getSameSiteDelaySeconds")).value, 4);
+  await request("setScanConcurrency", { count: 3 });
+  const eventStartIndex = tabEvents.length;
+  await Promise.all([
+    request("check", { id: siteA1.id }),
+    request("check", { id: siteA2.id }),
+    request("check", { id: siteB.id })
+  ]);
+  const cooldownEvents = tabEvents.slice(eventStartIndex);
+  const shopOpens = cooldownEvents.filter(e => e.type === "open" && e.url.startsWith("https://shop.example/"));
+  const shopCloses = cooldownEvents.filter(e => e.type === "close" && e.url.startsWith("https://shop.example/"));
+  const otherOpen = cooldownEvents.find(e => e.type === "open" && e.url.startsWith("https://other.example/"));
+  assert.equal(shopOpens.length, 2);
+  assert.equal(shopCloses.length, 2);
+  // Second check on shop.example starts only after first closes + cooldown (~100ms = 4 * 25ms).
+  assert.ok(shopOpens[1].at - shopCloses[0].at >= 80, `expected cooldown gap >= 80ms, got ${shopOpens[1].at - shopCloses[0].at}ms`);
+  // Other host is not blocked by shop.example's cooldown.
+  assert.ok(otherOpen.at < shopOpens[1].at, "expected other.example to start before shop.example cooldown finished");
 });
