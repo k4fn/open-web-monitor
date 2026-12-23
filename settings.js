@@ -59,7 +59,7 @@ async function refreshStats() {
 async function load() {
   try {
     const capabilities = await send("getCapabilities");
-    if (capabilities?.protocol !== 6) { stale(); return; }
+    if (capabilities?.protocol !== 7) { stale(); return; }
     checkMode.value = await send("getCheckMode");
     concurrency.value = await send("getScanConcurrency");
     sameSiteDelay.value = await send("getSameSiteDelaySeconds");

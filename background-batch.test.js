@@ -7,6 +7,7 @@ test("batch and scheduled checks share work and respect concurrency", async () =
   const tabUrls = new Map();
   let failingUrl = null;
   const event = () => ({ addListener() {}, removeListener() {} });
+  globalThis.__openWebMonitorTimings = { tabSettleMs: 50 };
   globalThis.chrome = {
     runtime: { onInstalled: event(), onStartup: event(), onMessage: { addListener(fn) { handler = fn; } } },
     alarms: { onAlarm: { addListener(fn) { alarmHandler = fn; } }, async get() { return {}; } },

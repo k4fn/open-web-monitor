@@ -86,7 +86,7 @@ test("more than 25 monitors can be created and listed", async () => {
   const bulkEdited = await request("bulkUpdate", {
     ids: [first.id, duplicated.value.id], intervalMinutes: 1440, tagMode: "add", tagIds: [tagB.id]
   });
-  assert.deepEqual(bulkEdited.value, { updated: 2 });
+  assert.deepEqual(bulkEdited.value, { updated: 2, skipped: 0 });
   let editedFirst = (await request("list")).value.find(item => item.id === first.id);
   let editedDuplicate = (await request("list")).value.find(item => item.id === duplicated.value.id);
   assert.equal(editedFirst.intervalMinutes, 1440);
@@ -97,7 +97,7 @@ test("more than 25 monitors can be created and listed", async () => {
   const notificationEdited = await request("bulkUpdate", {
     ids: [first.id, duplicated.value.id], tagMode: "none", notificationsEnabled: true, enabled: true
   });
-  assert.deepEqual(notificationEdited.value, { updated: 2 });
+  assert.deepEqual(notificationEdited.value, { updated: 2, skipped: 0 });
   editedFirst = (await request("list")).value.find(item => item.id === first.id);
   editedDuplicate = (await request("list")).value.find(item => item.id === duplicated.value.id);
   assert.equal(editedFirst.notificationsEnabled, true);

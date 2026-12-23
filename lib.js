@@ -9,6 +9,24 @@ export function cleanUrl(value) {
   return url.href;
 }
 
+// Adds delta to the last number in the path or query, keeping zero padding (page-09 -> page-10).
+// Percent-encoded bytes such as %E3 are never treated as numbers.
+export function stepUrlNumber(value, delta) {
+  const text = String(value);
+  const start = /^https?:\/\/[^/?#]*/i.exec(text)?.[0].length ?? 0;
+  const end = text.includes("#") ? text.indexOf("#") : text.length;
+  const found = [...text.slice(start, end).matchAll(/%[0-9a-f]{2}|\d+/gi)].filter(match => !match[0].startsWith("%")).at(-1);
+  if (!found) return null;
+  const next = BigInt(found[0]) + BigInt(delta);
+  if (next < 0n) return null;
+  const at = start + found.index;
+  return text.slice(0, at) + String(next).padStart(found[0].startsWith("0") ? found[0].length : 0, "0") + text.slice(at + found[0].length);
+}
+
+export function readableUrl(url) {
+  try { return decodeURI(url); } catch { return url; }
+}
+
 export function siteHost(value) {
   try { return new URL(value).hostname.toLowerCase(); }
   catch { return ""; }
@@ -310,13 +328,17 @@ export function differenceWithContext(before, after, contextChars = 48) {
 export function monitorKey(id) { return PREFIX + id; }
 export function isMonitorKey(key) { return key.startsWith(PREFIX); }
 
-export function makeExportData(monitors, tags) {
+export function makeExportData(monitors, tags, templates = []) {
   return {
-    version: 2,
+    version: 3,
     tags,
-    monitors: monitors.map(({ url, title, autoTitle, selector, ignoreSelectors, intervalMinutes, enabled, tagIds, trashedAt, notificationsEnabled }) => ({
+    templates: templates.map(({ id, name, host, selector, ignoreSelectors, intervalMinutes, tagIds, notificationsEnabled }) => ({
+      id, name, host, selector, ignoreSelectors, intervalMinutes, tagIds, notificationsEnabled
+    })),
+    monitors: monitors.map(({ url, title, autoTitle, selector, ignoreSelectors, intervalMinutes, enabled, tagIds, trashedAt, notificationsEnabled, templateId }) => ({
       url, title, autoTitle, selector, ignoreSelectors, intervalMinutes, enabled,
-      tagIds: tagIds || [], trashedAt: trashedAt || null, notificationsEnabled: notificationsEnabled !== false
+      tagIds: tagIds || [], trashedAt: trashedAt || null, notificationsEnabled: notificationsEnabled !== false,
+      templateId: templateId || null
     }))
   };
 }

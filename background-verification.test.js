@@ -121,7 +121,7 @@ test("human verification supports toggle setting, auto-settle loading redirects,
   await import("./background.js");
   const request = (type, payload = {}) => new Promise(resolve => handler({ type, ...payload }, {}, resolve));
 
-  assert.deepEqual((await request("getCapabilities")).value, { protocol: 6 });
+  assert.deepEqual((await request("getCapabilities")).value, { protocol: 7 });
   assert.equal((await request("getVerificationPauseEnabled")).value, true);
   assert.equal((await request("getSameSiteDelaySeconds")).value, 0);
 

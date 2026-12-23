@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cleanUrl, siteHost, detectHumanVerification, verificationGroups, cleanInterval, cleanConcurrency, cleanSiteDelaySeconds, runWithConcurrency, intervalParts, intervalFromParts, intervalLabel, cleanIgnoreSelectors, normalizeText, difference, differenceWithContext, makeExportData } from "./lib.js";
+import { cleanUrl, siteHost, detectHumanVerification, verificationGroups, cleanInterval, cleanConcurrency, cleanSiteDelaySeconds, runWithConcurrency, intervalParts, intervalFromParts, intervalLabel, cleanIgnoreSelectors, normalizeText, difference, differenceWithContext, makeExportData, stepUrlNumber } from "./lib.js";
 
 test("web URL only, without fragment", () => {
   assert.equal(cleanUrl("https://example.com/page#part"), "https://example.com/page");
@@ -83,7 +83,7 @@ test("export keeps notification preferences and defaults older records to on", (
     { url: "https://a.example/", title: "A", intervalMinutes: 15, enabled: true, notificationsEnabled: false },
     { url: "https://b.example/", title: "B", intervalMinutes: 60, enabled: false }
   ], [{ id: "tag-1", name: "Group" }]);
-  assert.equal(data.version, 2);
+  assert.equal(data.version, 3);
   assert.equal(data.monitors[0].notificationsEnabled, false);
   assert.equal(data.monitors[1].notificationsEnabled, true);
   assert.deepEqual(data.tags, [{ id: "tag-1", name: "Group" }]);
@@ -215,4 +215,14 @@ test("verificationGroups aggregates paused monitors by site host and ignores tra
   assert.equal(groups[1].host, "a.example");
   assert.equal(groups[1].count, 2);
   assert.equal(groups[1].url, "https://a.example/p2");
+});
+
+test("stepping a URL changes only the last number in the path or query", () => {
+  assert.equal(stepUrlNumber("https://example.com/list/page-10", 1), "https://example.com/list/page-11");
+  assert.equal(stepUrlNumber("https://example.com/v2/page-9/", 1), "https://example.com/v2/page-10/");
+  assert.equal(stepUrlNumber("https://example.com/?id=7&page=09", 1), "https://example.com/?id=7&page=10");
+  assert.equal(stepUrlNumber("https://example.com/12/%E3%81%82", -1), "https://example.com/11/%E3%81%82");
+  assert.equal(stepUrlNumber("https://example.com/page-3#c99", 1), "https://example.com/page-4#c99");
+  assert.equal(stepUrlNumber("https://example.com/page-0", -1), null);
+  assert.equal(stepUrlNumber("http://127.0.0.1:8080/about", 1), null);
 });

@@ -1,5 +1,6 @@
 // Injected into the extension's isolated world in both the picker and check tabs.
-globalThis.__openWebMonitorExtract = (selector, ignoreSelectors = []) => {
+// With keepNodes, each block also carries the DOM range it came from (used to highlight changes on the page).
+globalThis.__openWebMonitorExtract = (selector, ignoreSelectors = [], keepNodes = false) => {
   const matched = [...document.querySelectorAll(selector || "body")];
   const matchedSet = new Set(matched);
   const roots = matched.filter(root => {
@@ -13,15 +14,66 @@ globalThis.__openWebMonitorExtract = (selector, ignoreSelectors = []) => {
   const ignoredElements = new Set();
   const hiddenCache = new WeakMap();
   let length = 0;
+
+  const blocks = [];
+  let block = null;
+  let gap = false;
+  const containerCache = new WeakMap();
+  // The paragraph, heading, list item or table row that a piece of text belongs to.
+  const containerOf = parent => {
+    if (containerCache.has(parent)) return containerCache.get(parent);
+    let container = parent;
+    for (; container.parentElement; container = container.parentElement) {
+      const display = getComputedStyle(container).display;
+      if (display === "table-cell") {
+        const row = container.parentElement;
+        if (getComputedStyle(row).display === "table-row") container = row;
+        break;
+      }
+      if (!display.startsWith("inline") && !display.startsWith("ruby") && display !== "contents") break;
+    }
+    containerCache.set(parent, container);
+    return container;
+  };
+  const headings = [...document.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]")]
+    .filter(heading => !ignored.some(rule => heading.closest(rule)));
+  let headingIndex = 0;
+  let headingText = "";
+  const headingBefore = node => {
+    while (headingIndex < headings.length) {
+      const heading = headings[headingIndex];
+      if (heading.contains(node) || !(heading.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+      headingText = heading.textContent.replace(/\s+/g, " ").trim().slice(0, 60) || headingText;
+      headingIndex++;
+    }
+    return headingText;
+  };
+  const addToBlock = (node, parent) => {
+    const container = containerOf(parent);
+    const cell = parent.closest("td,th");
+    if (!block || block.container !== container) {
+      block = {
+        container, cell, t: "", h: headingBefore(node), first: node, last: node,
+        k: /^H[1-6]$/.test(container.tagName) || container.getAttribute("role") === "heading" ? "heading"
+          : container.tagName === "LI" ? "item" : container.tagName === "TR" ? "row" : "text"
+      };
+      blocks.push(block);
+    } else if (gap || block.cell !== cell) block.t += " ";
+    gap = false;
+    block.cell = cell;
+    block.last = node;
+    block.t += node.nodeValue;
+  };
   for (const root of roots) {
     for (const rule of ignored) {
       if (root.matches(rule)) ignoredElements.add(root);
       for (const element of root.querySelectorAll(rule)) ignoredElements.add(element);
     }
     if (ignoredElements.has(root)) continue;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     while (walker.nextNode()) {
       const node = walker.currentNode;
+      if (node.nodeType !== Node.TEXT_NODE) { if (node.tagName === "BR") gap = true; continue; }
       const parent = node.parentElement;
       if (!parent || parent.closest("script,style,noscript,template,[hidden]")) continue;
       if (ignored.some(rule => parent.closest(rule))) continue;
@@ -35,7 +87,8 @@ globalThis.__openWebMonitorExtract = (selector, ignoreSelectors = []) => {
       hiddenCache.set(parent, hidden);
       if (hidden) continue;
       const value = node.nodeValue.trim();
-      if (!value) continue;
+      if (!value) { gap = true; continue; }
+      addToBlock(node, parent);
       chunks.push(value);
       length += value.length + 1;
       if (length >= 100_000) break;
@@ -44,6 +97,15 @@ globalThis.__openWebMonitorExtract = (selector, ignoreSelectors = []) => {
   }
   return {
     text: chunks.join(" ").replace(/\s+/g, " ").trim().slice(0, 100_000),
+    blocks: blocks.map(({ t, h, k, first, last }) => {
+      const result = { t: t.replace(/\s+/g, " ").trim(), h, k };
+      if (keepNodes) {
+        result.range = document.createRange();
+        result.range.setStart(first, 0);
+        result.range.setEnd(last, last.nodeValue.length);
+      }
+      return result;
+    }),
     title: document.title,
     matchCount: roots.length,
     ignoredCount: ignoredElements.size

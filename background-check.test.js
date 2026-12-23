@@ -19,6 +19,7 @@ test("empty content is a change and notification failures do not mark checks as 
   let notificationClicked;
   let notificationAttempts = 0;
   const emptyEvent = () => ({ addListener() {}, removeListener() {} });
+  globalThis.__openWebMonitorTimings = { tabSettleMs: 50 };
   globalThis.chrome = {
     runtime: { onInstalled: emptyEvent(), onStartup: emptyEvent(), getURL(path) { return "chrome-extension://test/"+path; }, onMessage: { addListener(fn) { handler = fn; } } },
     alarms: { onAlarm: { addListener(fn) { alarmHandler = fn; } }, async get() { return {}; } },

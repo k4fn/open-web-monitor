@@ -1,4 +1,5 @@
-import { cleanUrl, siteHost, detectHumanVerification, cleanInterval, cleanConcurrency, cleanSiteDelaySeconds, runWithConcurrency, cleanIgnoreSelectors, normalizeText, differenceWithContext, monitorKey, isMonitorKey, MAX_HISTORY } from "./lib.js";
+import { cleanUrl, siteHost, stepUrlNumber, readableUrl, detectHumanVerification, cleanInterval, cleanConcurrency, cleanSiteDelaySeconds, runWithConcurrency, cleanIgnoreSelectors, normalizeText, differenceWithContext, monitorKey, isMonitorKey, MAX_HISTORY } from "./lib.js";
+import { diffBlocks, cleanBlocks, changeSummary, MAX_CHANGES } from "./diff.js";
 
 const ALARM = "scan-due-monitors";
 const CHECK_MODE_KEY = "checkMode";
@@ -9,7 +10,10 @@ const CHECK_MODES = new Set(["pinned-tab", "window"]);
 const running = new Map();
 const TAGS_KEY = "tags";
 const BATCH_KEY = "batchCheckJob";
-const PROTOCOL_VERSION = 6;
+const TEMPLATES_KEY = "templates";
+// Settings owned by the template while a monitor is linked to it.
+const TEMPLATE_FIELDS = ["selector", "ignoreSelectors", "intervalMinutes", "tagIds", "notificationsEnabled"];
+const PROTOCOL_VERSION = 7;
 let scanInProgress = false;
 let batchInProgress = false;
 let activeChecks = 0;
@@ -152,18 +156,81 @@ async function validTagIds(ids) {
   return clean;
 }
 
+function cleanSelector(value) {
+  const selector = String(value || "").trim();
+  if (selector.length > 500) throw new Error("CSS セレクターが長すぎます");
+  return selector;
+}
+
+async function getTemplates() {
+  const value = (await chrome.storage.local.get(TEMPLATES_KEY))[TEMPLATES_KEY];
+  return Array.isArray(value) ? value : [];
+}
+
+async function getTemplate(id) {
+  const template = (await getTemplates()).find(item => item.id === id);
+  if (!template) throw new Error("テンプレートが見つかりません");
+  return template;
+}
+
+function cleanTemplateHost(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  const host = siteHost(/^https?:\/\//i.test(text) ? text : "https://" + text);
+  if (!host) throw new Error("対象サイトの形式が無効です");
+  return host;
+}
+
+async function cleanTemplate(input, templates, id = null) {
+  const name = String(input.name || "").trim().slice(0, 80);
+  if (!name) throw new Error("テンプレート名を入力してください");
+  if (templates.some(item => item.id !== id && item.name.toLowerCase() === name.toLowerCase())) throw new Error("同じ名前のテンプレートがあります");
+  return {
+    name, host: cleanTemplateHost(input.host), selector: cleanSelector(input.selector),
+    ignoreSelectors: cleanIgnoreSelectors(input.ignoreSelectors), intervalMinutes: cleanInterval(input.intervalMinutes ?? 15),
+    tagIds: await validTagIds(input.tagIds), notificationsEnabled: input.notificationsEnabled !== false
+  };
+}
+
+function templateFields(template) {
+  return Object.fromEntries(TEMPLATE_FIELDS.map(key => [key, structuredClone(template[key])]));
+}
+
+// After a settings change: a different target needs a new baseline, a different interval a new schedule.
+function settleSettings(monitor, before) {
+  const selectionChanged = !sameSelection(monitor, before);
+  if (selectionChanged) {
+    monitor.text = null; monitor.blocks = null;
+    // A site-wide verification pause outlives a selector change; only a new URL escapes it.
+    if (monitor.pausedReason !== "verification" || monitor.url !== before.url) {
+      monitor.status = "new"; monitor.error = null;
+      clearVerificationPause(monitor);
+    }
+  }
+  if (!before.enabled && monitor.enabled) clearVerificationPause(monitor);
+  if (selectionChanged || monitor.intervalMinutes !== before.intervalMinutes || (!before.enabled && monitor.enabled)) monitor.nextCheckAt = Date.now();
+}
+
+function linkToTemplate(monitor, template) {
+  const before = { ...monitor };
+  Object.assign(monitor, templateFields(template), { templateId: template.id });
+  settleSettings(monitor, before);
+  return monitor;
+}
+
 async function createMonitor(input) {
+  const templateId = input.templateId || null;
+  if (templateId) input = { ...input, ...templateFields(await getTemplate(templateId)) };
   const tagIds = await validTagIds(input.tagIds);
   const url = cleanUrl(input.url);
-  const selector = String(input.selector || "").trim();
-  if (selector.length > 500) throw new Error("CSS セレクターが長すぎます");
+  const selector = cleanSelector(input.selector);
   const ignoreSelectors = cleanIgnoreSelectors(input.ignoreSelectors);
   const monitor = {
-    id: crypto.randomUUID(), url, title: String(input.title || new URL(url).hostname).trim().slice(0, 120), autoTitle: Boolean(input.autoTitle),
+    id: crypto.randomUUID(), url, title: (String(input.title || "").trim() || (input.autoTitle ? readableUrl(url) : new URL(url).hostname)).slice(0, 120), autoTitle: Boolean(input.autoTitle),
     selector, ignoreSelectors, intervalMinutes: cleanInterval(input.intervalMinutes ?? 15), enabled: input.enabled === undefined ? true : Boolean(input.enabled),
     createdAt: Date.now(), nextCheckAt: Date.now(), lastCheckAt: null,
     status: "new", error: null, pausedReason: null, text: null, history: [], tagIds, trashedAt: null,
-    notificationsEnabled: input.notificationsEnabled !== false
+    notificationsEnabled: input.notificationsEnabled !== false, templateId
   };
   await saveMonitor(monitor);
   await ensureAlarm();
@@ -315,18 +382,51 @@ async function openPickerAt(url, config) {
   return true;
 }
 
+// Opens the page and outlines each changed place of one history entry.
+async function showChanges(monitor, entryId) {
+  const entry = (monitor.history || []).find(item => !entryId || item.id === entryId);
+  const tab = await chrome.tabs.create({ url: monitor.url, active: true });
+  if (!entry?.changes?.length) return false;
+  await waitForTab(tab.id);
+  await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["extract.js"] });
+  await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    func: options => { globalThis.__openWebMonitorChanges = options; },
+    args: [{
+      selector: monitor.selector, ignoreSelectors: monitor.ignoreSelectors || [],
+      changes: entry.changes, changeCount: entry.changeCount || entry.changes.length, at: entry.at
+    }]
+  });
+  await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["highlight.js"] });
+  return true;
+}
+
+async function markHistoryRead(monitor) {
+  monitor.history = (monitor.history || []).map(entry => ({ ...entry, read: true }));
+  await saveMonitor(monitor);
+  await updateBadge();
+}
+
+async function openPickerForTemplate(id, url) {
+  const template = await getTemplate(id);
+  const linked = (await allMonitors()).filter(item => item.templateId === id && !item.trashedAt);
+  const target = url || linked[0]?.url || (template.host && `https://${template.host}/`);
+  if (!target) throw new Error("プレビューに使う URL を入力してください");
+  return await openPickerAt(target, {
+    templateId: id, templateName: template.name, linkedCount: linked.length,
+    selector: template.selector, ignoreSelectors: template.ignoreSelectors
+  });
+}
+
 async function openPickerForMonitor(id) {
   const monitor = await getMonitor(id);
   if (!monitor) throw new Error("監視が見つかりません");
+  if (monitor.templateId) throw new Error("テンプレートに連動中です。テンプレートを編集するか、連動を解除してください");
   return await openPickerAt(monitor.url, { id, selector: monitor.selector, ignoreSelectors: monitor.ignoreSelectors || [] });
 }
 
 function sameSelection(a, b) {
   return a.url === b.url && a.selector === b.selector && JSON.stringify(a.ignoreSelectors || []) === JSON.stringify(b.ignoreSelectors || []);
-}
-
-function readableUrl(url) {
-  try { return decodeURI(url); } catch { return url; }
 }
 
 async function updateBadge() {
@@ -402,7 +502,20 @@ async function checkMonitor(id) {
       if (!latest || latest.trashedAt || !sameSelection(monitor, latest)) return latest;
       if (!latest.enabled && latest.pausedReason === "verification") return latest;
       let notificationMessage = null;
-      if (latest.text !== null && latest.text !== text) {
+      let changeCount = 0;
+      const blocks = cleanBlocks(page.blocks);
+      if (latest.text !== null && latest.text !== text && blocks && latest.blocks) {
+        const changes = diffBlocks(latest.blocks, blocks);
+        changeCount = changes.length;
+        if (changeCount) {
+          latest.history.unshift({
+            id: crypto.randomUUID(), at: Date.now(), changes: changes.slice(0, MAX_CHANGES), changeCount, read: false
+          });
+          latest.history = latest.history.slice(0, MAX_HISTORY);
+          notificationMessage = changes.slice(0, 3).map(change => changeSummary(change).slice(0, 80)).join("\n");
+        }
+      } else if (latest.text !== null && latest.text !== text) {
+        // The previous snapshot predates block data, so only one overall range can be shown.
         const delta = differenceWithContext(latest.text, text);
         latest.history.unshift({
           id: crypto.randomUUID(),
@@ -417,6 +530,7 @@ async function checkMonitor(id) {
         notificationMessage = (delta.after || "内容が削除されました").slice(0, 180);
       }
       latest.text = text;
+      latest.blocks = blocks;
       if (latest.autoTitle && String(page.title || "").trim()) {
         latest.title = String(page.title).trim().slice(0, 120);
         latest.autoTitle = false;
@@ -432,7 +546,7 @@ async function checkMonitor(id) {
       if (notificationMessage && latest.notificationsEnabled !== false) {
         try {
           await chrome.notifications.create(`change:${id}:${Date.now()}`, {
-            type: "basic", iconUrl: "icons/icon128.png", title: `${latest.title} に変更があります`,
+            type: "basic", iconUrl: "icons/icon128.png", title: changeCount ? `${latest.title}: ${changeCount} か所の変更` : `${latest.title} に変更があります`,
             message: notificationMessage
           });
         } catch { /* history remains available */ }
@@ -529,12 +643,18 @@ async function importData(payload) {
   const legacy = Array.isArray(payload);
   const items = legacy ? payload : payload?.monitors;
   const incomingTags = legacy ? [] : payload?.tags;
-  if (!Array.isArray(items) || !Array.isArray(incomingTags)) throw new Error("インポート形式が無効です");
+  const incomingTemplates = legacy ? [] : payload?.templates ?? [];
+  if (!Array.isArray(items) || !Array.isArray(incomingTags) || !Array.isArray(incomingTemplates)) throw new Error("インポート形式が無効です");
   for (const item of items) {
     cleanUrl(item.url); cleanInterval(item.intervalMinutes ?? 15);
     if (String(item.selector || "").length > 500) throw new Error("CSS セレクターが長すぎます");
     cleanIgnoreSelectors(item.ignoreSelectors);
     cleanTagIds(item.tagIds);
+  }
+  for (const template of incomingTemplates) {
+    if (!String(template?.name || "").trim()) throw new Error("テンプレート名が無効です");
+    cleanTemplateHost(template.host); cleanSelector(template.selector); cleanIgnoreSelectors(template.ignoreSelectors);
+    cleanInterval(template.intervalMinutes ?? 15); cleanTagIds(template.tagIds);
   }
   const names = new Set();
   for (const tag of incomingTags) {
@@ -549,10 +669,30 @@ async function importData(payload) {
     if (!existing) { existing = { id: crypto.randomUUID(), name: String(tag.name).trim() }; tags.push(existing); }
     tagMap.set(String(tag.id), existing.id);
   }
-  for (const item of items) {
+  for (const item of [...items, ...incomingTemplates]) {
     if ((item.tagIds || []).some(id => !tagMap.has(String(id)))) throw new Error("監視に存在しないタグが含まれています");
   }
-  const entries = { [TAGS_KEY]: tags };
+  const templates = await getTemplates();
+  const templateMap = new Map();
+  const contentOf = item => JSON.stringify([item.host, item.selector, item.ignoreSelectors, item.intervalMinutes, [...item.tagIds].sort(), item.notificationsEnabled]);
+  for (const item of incomingTemplates) {
+    const baseName = String(item.name).trim().slice(0, 80);
+    const template = {
+      id: crypto.randomUUID(), name: baseName, host: cleanTemplateHost(item.host), selector: cleanSelector(item.selector),
+      ignoreSelectors: cleanIgnoreSelectors(item.ignoreSelectors), intervalMinutes: cleanInterval(item.intervalMinutes ?? 15),
+      tagIds: [...new Set((item.tagIds || []).map(id => tagMap.get(String(id))))], notificationsEnabled: item.notificationsEnabled !== false,
+      createdAt: Date.now(), updatedAt: Date.now()
+    };
+    const byName = name => templates.find(other => other.name.toLowerCase() === name.toLowerCase());
+    let target = byName(baseName);
+    if (!target || contentOf(target) !== contentOf(template)) {
+      for (let number = 2; byName(template.name); number++) template.name = `${baseName.slice(0, 72)} (${number})`;
+      templates.push(template);
+      target = template;
+    }
+    templateMap.set(String(item.id), target);
+  }
+  const entries = { [TAGS_KEY]: tags, [TEMPLATES_KEY]: templates };
   for (const item of items) {
     const url = cleanUrl(item.url);
     const monitor = {
@@ -562,8 +702,10 @@ async function importData(payload) {
       enabled: item.enabled === undefined ? true : Boolean(item.enabled), createdAt: Date.now(), nextCheckAt: Date.now(),
       lastCheckAt: null, status: "new", error: null, pausedReason: null, text: null, history: [],
       tagIds: (item.tagIds || []).map(id => tagMap.get(String(id))), trashedAt: item.trashedAt ? Date.now() : null,
-      notificationsEnabled: item.notificationsEnabled !== false
+      notificationsEnabled: item.notificationsEnabled !== false, templateId: null
     };
+    const template = item.templateId && templateMap.get(String(item.templateId));
+    if (template) Object.assign(monitor, templateFields(template), { templateId: template.id });
     entries[monitorKey(monitor.id)] = monitor;
   }
   await chrome.storage.local.set(entries);
@@ -593,17 +735,65 @@ chrome.notifications.onClicked.addListener(notificationId => {
   (async () => {
     const monitor = await getMonitor(monitorId);
     if (!monitor) return;
-    await chrome.tabs.create({ url: monitor.url, active: true });
-    monitor.history = (monitor.history || []).map(entry => ({ ...entry, read: true }));
-    await saveMonitor(monitor);
-    await updateBadge();
+    const latest = monitor.history?.[0]?.id;
+    await markHistoryRead(monitor);
+    await showChanges(monitor, latest);
   })().catch(error => console.error("通知から監視先を開けませんでした", error));
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   (async () => {
     switch (message.type) {
-      case "list": return await allMonitors();
+      case "list": return (await allMonitors()).map(({ blocks, ...monitor }) => monitor);
+      case "stepUrl": return stepUrlNumber(message.url, message.delta);
+      case "listTemplates": return await getTemplates();
+      case "createTemplate": {
+        const templates = await getTemplates();
+        const template = { id: crypto.randomUUID(), ...await cleanTemplate(message.template || {}, templates), createdAt: Date.now(), updatedAt: Date.now() };
+        const entries = { [TEMPLATES_KEY]: [...templates, template] };
+        if (message.linkId) {
+          const monitor = await getMonitor(message.linkId);
+          if (!monitor) throw new Error("監視が見つかりません");
+          entries[monitorKey(monitor.id)] = linkToTemplate(monitor, template);
+        }
+        await chrome.storage.local.set(entries);
+        return template;
+      }
+      case "updateTemplate": {
+        const templates = await getTemplates();
+        const template = templates.find(item => item.id === message.id);
+        if (!template) throw new Error("テンプレートが見つかりません");
+        Object.assign(template, await cleanTemplate({ ...template, ...message.patch }, templates, template.id), { updatedAt: Date.now() });
+        const entries = { [TEMPLATES_KEY]: templates };
+        let affected = 0;
+        for (const monitor of await allMonitors()) {
+          if (monitor.templateId !== template.id) continue;
+          entries[monitorKey(monitor.id)] = linkToTemplate(monitor, template);
+          if (!monitor.trashedAt) affected++;
+        }
+        await chrome.storage.local.set(entries);
+        await updateBadge();
+        return { template, affected };
+      }
+      case "deleteTemplate": {
+        const template = await getTemplate(message.id);
+        const entries = { [TEMPLATES_KEY]: (await getTemplates()).filter(item => item.id !== template.id) };
+        let unlinked = 0;
+        for (const monitor of await allMonitors()) {
+          if (monitor.templateId !== template.id) continue;
+          monitor.templateId = null;
+          entries[monitorKey(monitor.id)] = monitor;
+          unlinked++;
+        }
+        await chrome.storage.local.set(entries);
+        return { unlinked };
+      }
+      case "openTemplatePicker": return await openPickerForTemplate(message.id, message.url);
+      case "showChanges": {
+        const monitor = await getMonitor(message.id);
+        if (!monitor) throw new Error("監視が見つかりません");
+        return await showChanges(monitor, message.entryId);
+      }
       case "getCapabilities": return { protocol: PROTOCOL_VERSION };
       case "listTags": return await getTags();
       case "getBatchJob": return await getBatchJob();
@@ -625,7 +815,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         if (monitors.some(item => !item || item.trashedAt)) throw new Error("編集できない監視が含まれています。一覧を更新してください");
         const now = Date.now();
         const entries = {};
+        let skipped = 0;
         for (const monitor of monitors) {
+          if (monitor.templateId && (hasInterval || tagMode !== "none" || hasNotifications)) { skipped++; continue; }
           if (hasInterval && monitor.intervalMinutes !== intervalMinutes) {
             monitor.intervalMinutes = intervalMinutes;
             monitor.nextCheckAt = now;
@@ -644,7 +836,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         }
         await chrome.storage.local.set(entries);
         await updateBadge();
-        return { updated: monitors.length };
+        return { updated: monitors.length - skipped, skipped };
       }
       case "resumeVerification": {
         const host = String(message.host || "").trim().toLowerCase();
@@ -727,7 +919,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       case "deleteTag": {
         const tags = await getTags();
         if (!tags.some(item => item.id === message.id)) throw new Error("タグが見つかりません");
-        const entries = { [TAGS_KEY]: tags.filter(item => item.id !== message.id) };
+        const templates = await getTemplates();
+        for (const template of templates) template.tagIds = template.tagIds.filter(id => id !== message.id);
+        const entries = { [TAGS_KEY]: tags.filter(item => item.id !== message.id), [TEMPLATES_KEY]: templates };
         for (const monitor of await allMonitors()) {
           if (monitor.tagIds?.includes(message.id)) {
             monitor.tagIds = monitor.tagIds.filter(id => id !== message.id);
@@ -772,7 +966,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           intervalMinutes: original.intervalMinutes,
           enabled: original.enabled,
           tagIds: original.tagIds || [],
-          notificationsEnabled: original.notificationsEnabled !== false
+          notificationsEnabled: original.notificationsEnabled !== false,
+          templateId: original.templateId || null
         });
         return copy;
       }
@@ -791,7 +986,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             intervalMinutes: source.intervalMinutes, enabled: source.enabled,
             createdAt: Date.now(), nextCheckAt: Date.now(), lastCheckAt: null,
             status: "new", error: null, pausedReason: null, text: null, history: [], tagIds: [...(source.tagIds || [])], trashedAt: null,
-            notificationsEnabled: source.notificationsEnabled !== false
+            notificationsEnabled: source.notificationsEnabled !== false, templateId: source.templateId || null
           };
           entries[monitorKey(monitor.id)] = monitor;
         }
@@ -809,6 +1004,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const draft = message.draft || {};
         if (draft.id && !await getMonitor(draft.id)) throw new Error("監視が見つかりません");
         return await openPickerAt(message.url, {
+          ...Object.fromEntries(["templateId", "templateName", "linkedCount", "details"].filter(key => draft[key] != null).map(key => [key, draft[key]])),
           id: draft.id || null,
           selector: String(draft.selector || "").slice(0, 500),
           ignoreSelectors: cleanIgnoreSelectors(draft.ignoreSelectors)
@@ -819,34 +1015,27 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         const monitor = await getMonitor(message.id);
         if (!monitor) throw new Error("監視が見つかりません");
         const patch = message.patch || {};
-        const oldUrl = monitor.url;
-        const oldSelector = monitor.selector;
-        const oldIgnore = JSON.stringify(monitor.ignoreSelectors || []);
-        const oldInterval = monitor.intervalMinutes;
-        const wasEnabled = monitor.enabled;
+        const before = { ...monitor };
+        if (patch.templateId !== undefined) {
+          monitor.templateId = patch.templateId || null;
+          if (monitor.templateId) Object.assign(monitor, templateFields(await getTemplate(monitor.templateId)));
+        }
+        if (monitor.templateId && TEMPLATE_FIELDS.some(key => patch[key] !== undefined)) {
+          throw new Error("テンプレートに連動中の項目は変更できません。テンプレートを編集するか、連動を解除してください");
+        }
         if (patch.url !== undefined) monitor.url = cleanUrl(patch.url);
         if (patch.title !== undefined) {
           const title = String(patch.title).trim().slice(0, 120) || new URL(monitor.url).hostname;
           if (title !== monitor.title) monitor.autoTitle = false;
           monitor.title = title;
         }
-        if (patch.selector !== undefined) {
-          const selector = String(patch.selector).trim();
-          if (selector.length > 500) throw new Error("CSS セレクターが長すぎます");
-          monitor.selector = selector;
-        }
+        if (patch.selector !== undefined) monitor.selector = cleanSelector(patch.selector);
         if (patch.ignoreSelectors !== undefined) monitor.ignoreSelectors = cleanIgnoreSelectors(patch.ignoreSelectors);
         if (patch.intervalMinutes !== undefined) monitor.intervalMinutes = cleanInterval(patch.intervalMinutes);
         if (patch.enabled !== undefined) monitor.enabled = Boolean(patch.enabled);
         if (patch.notificationsEnabled !== undefined) monitor.notificationsEnabled = Boolean(patch.notificationsEnabled);
         if (patch.tagIds !== undefined) monitor.tagIds = await validTagIds(patch.tagIds);
-        const selectionChanged = monitor.url !== oldUrl || monitor.selector !== oldSelector || JSON.stringify(monitor.ignoreSelectors || []) !== oldIgnore;
-        if (selectionChanged) {
-          monitor.text = null; monitor.status = "new";
-          clearVerificationPause(monitor);
-        }
-        if (!wasEnabled && monitor.enabled) clearVerificationPause(monitor);
-        if (selectionChanged || monitor.intervalMinutes !== oldInterval || (!wasEnabled && monitor.enabled)) monitor.nextCheckAt = Date.now();
+        settleSettings(monitor, before);
         const saved = await saveMonitor(monitor);
         await updateBadge();
         return saved;
@@ -869,8 +1058,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       case "markRead": {
         const monitor = await getMonitor(message.id);
         if (!monitor) return false;
-        monitor.history = monitor.history.map(entry => ({ ...entry, read: true }));
-        await saveMonitor(monitor); await updateBadge(); return true;
+        await markHistoryRead(monitor); return true;
       }
       case "markAllRead": {
         const idSet = Array.isArray(message.ids) ? new Set(message.ids.map(String)) : null;
