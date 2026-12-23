@@ -52,6 +52,7 @@
           <button id="bulk-resume-selected" class="text-button" type="button">再開</button>
           <button id="bulk-edit-open" class="text-button" type="button">一括編集</button>
           <button id="bulk-template-open" class="text-button" type="button" title="選択した監視にテンプレートを適用">テンプレート</button>
+          <button id="bookmark-open" class="text-button" type="button" title="選択した監視のページをブックマークに保存">ブックマーク</button>
           <button id="bulk-trash-selected" class="text-button danger" type="button">ごみ箱へ</button>
         </div>
         <div id="selection-trash-actions" class="selection-actions" hidden>
@@ -79,6 +80,15 @@
       <div id="bulk-template-note" class="bulk-template-note" role="status"></div>
       <p id="bulk-template-error" class="error-note" role="alert"></p>
       <div class="dialog-actions"><button id="bulk-template-cancel" type="button" class="secondary">キャンセル</button><button id="bulk-template-submit" type="submit" class="primary">適用</button></div>
+    </form>
+  </dialog>
+  <dialog id="bookmark-dialog" aria-labelledby="bookmark-title">
+    <form id="bookmark-form">
+      <div class="dialog-head"><div><h2 id="bookmark-title">ブックマークに保存</h2><p id="bookmark-count" class="hint"></p></div><button id="bookmark-close" type="button" class="icon-button" aria-label="閉じる">✕</button></div>
+      <label class="field"><span class="field-label">保存先</span><select id="bookmark-folder" autofocus></select></label>
+      <label class="field" id="bookmark-name-row" hidden><span class="field-label">フォルダー名</span><input id="bookmark-name" maxlength="80"><small class="hint" id="bookmark-parent"></small></label>
+      <p id="bookmark-error" class="error-note" role="alert"></p>
+      <div class="dialog-actions"><button id="bookmark-cancel" type="button" class="secondary">キャンセル</button><button id="bookmark-submit" type="submit" class="primary">保存</button></div>
     </form>
   </dialog>
   <dialog id="bulk-edit-dialog" aria-labelledby="bulk-edit-title">

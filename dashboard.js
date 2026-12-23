@@ -1,6 +1,6 @@
 import { cleanUrl, siteHost, readableUrl, intervalFromParts, intervalLabel, verificationGroups } from "./lib.js";
 import { CHANGE_LABELS, changeLocation, changeSummary } from "./diff.js";
-import { visibleMonitorsForView, openMonitorLinks, selectableMonitorIds, monitorHosts } from "./watchlist.js";
+import { visibleMonitorsForView, openMonitorLinks, selectableMonitorIds, monitorHosts, planBookmarks } from "./watchlist.js";
 import { send, el, button, field, textInput, urlStepper, templateOptions, describeSettings, settingsFields, readSettings } from "./ui.js";
 
 const $ = selector => document.querySelector(selector);
@@ -910,6 +910,72 @@ $("#bulk-template-form").addEventListener("submit", async event => {
     await refresh();
     showToast(`${result.updated} 件にテンプレートを適用しました`);
   } catch (error) { $("#bulk-template-error").textContent = error.message; $("#bulk-template-submit").disabled = false; }
+});
+
+// --- Bookmark the selected monitors ---
+const bookmarkDialog = $("#bookmark-dialog");
+const bookmarkFolder = $("#bookmark-folder");
+const BOOKMARK_FOLDER_KEY = "bookmarkFolderId";
+const NEW_FOLDER = "new";
+let bookmarkTargets = [];
+let bookmarkParentId = null;
+async function bookmarkPlan() { return planBookmarks(bookmarkTargets, await chrome.bookmarks.getTree()); }
+function syncBookmarkFolder() {
+  const creating = bookmarkFolder.value === NEW_FOLDER;
+  $("#bookmark-name-row").hidden = !creating;
+  $("#bookmark-name").required = creating;
+}
+$("#bookmark-open").addEventListener("click", async () => {
+  if (!chrome.bookmarks) { showToast("拡張機能を再読み込みしてください", true); return; }
+  try {
+    bookmarkTargets = visibleMonitors.filter(monitor => selectedIds.has(monitor.id));
+    if (!bookmarkTargets.length) return;
+    const [plan, stored] = await Promise.all([bookmarkPlan(), chrome.storage.local.get(BOOKMARK_FOLDER_KEY)]);
+    const fallback = plan.folders.find(folder => folder.type === "other") || plan.folders[0];
+    if (!fallback) throw new Error("保存できるブックマークフォルダーがありません");
+    bookmarkParentId = fallback.id;
+    bookmarkFolder.replaceChildren(...plan.folders.map(folder => new Option(folder.path, folder.id)), new Option("新しいフォルダーを作成…", NEW_FOLDER));
+    bookmarkFolder.value = plan.folders.some(folder => folder.id === stored[BOOKMARK_FOLDER_KEY]) ? stored[BOOKMARK_FOLDER_KEY] : fallback.id;
+    $("#bookmark-name").value = "Web Monitor";
+    $("#bookmark-parent").textContent = `「${fallback.path}」の中に作成します。`;
+    $("#bookmark-count").textContent = `${plan.add.length} 件を保存` + (plan.skipped ? ` · ${plan.skipped} 件は同じ URL があるためスキップ` : "");
+    $("#bookmark-submit").disabled = !plan.add.length;
+    $("#bookmark-error").textContent = "";
+    syncBookmarkFolder();
+    bookmarkDialog.showModal();
+  } catch (error) { onError(error); }
+});
+bookmarkFolder.addEventListener("change", syncBookmarkFolder);
+for (const id of ["#bookmark-close", "#bookmark-cancel"]) $(id).addEventListener("click", () => bookmarkDialog.close());
+$("#bookmark-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const submit = $("#bookmark-submit");
+  submit.disabled = true;
+  let saved = 0;
+  try {
+    // Plan again: bookmarks may have changed while the dialog was open.
+    const plan = await bookmarkPlan();
+    let parentId = bookmarkFolder.value;
+    if (parentId === NEW_FOLDER && plan.add.length) {
+      const title = $("#bookmark-name").value.trim();
+      if (!title) throw new Error("フォルダー名を入力してください");
+      const folder = await chrome.bookmarks.create({ parentId: bookmarkParentId, title });
+      parentId = folder.id;
+      // A retry after a failure reuses this folder.
+      bookmarkFolder.prepend(new Option(title, parentId));
+      bookmarkFolder.value = parentId;
+      syncBookmarkFolder();
+    }
+    for (const item of plan.add) { await chrome.bookmarks.create({ parentId, ...item }); saved++; }
+    if (parentId !== NEW_FOLDER) await chrome.storage.local.set({ [BOOKMARK_FOLDER_KEY]: parentId });
+    bookmarkDialog.close();
+    selectedIds.clear();
+    syncSelectionUI();
+    showToast(`${saved} 件をブックマークに保存しました` + (plan.skipped ? ` · ${plan.skipped} 件はスキップ` : ""));
+  } catch (error) {
+    $("#bookmark-error").textContent = (saved ? `${saved} 件を保存したところで失敗しました: ` : "") + error.message;
+    submit.disabled = false;
+  }
 });
 
 function navigate(next, tagId = null) {

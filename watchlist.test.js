@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { visibleMonitorsForView, openMonitorLinks, selectableMonitorIds, monitorHosts } from "./watchlist.js";
+import { visibleMonitorsForView, openMonitorLinks, selectableMonitorIds, monitorHosts, planBookmarks } from "./watchlist.js";
 
 test("visible links follow the current screen and search", () => {
   const items = [
@@ -61,4 +61,18 @@ test("host and status filters, verification view, and new sort modes work as exp
   assert.deepEqual(ids({ view: "all", statusFilter: "verification" }), ["2"]);
   assert.deepEqual(ids({ view: "all", sort: "host" }), ["3", "2", "1"]);
   assert.deepEqual(ids({ view: "all", sort: "unread" }), ["1", "3", "2"]);
+});
+
+test("bookmarking skips URLs that exist in any folder or twice in the selection", () => {
+  const tree = [{ id: "0", title: "", children: [
+    { id: "1", parentId: "0", title: "バー", children: [
+      { id: "5", parentId: "1", title: "仕事", children: [{ id: "6", parentId: "5", title: "A", url: "https://EXAMPLE.com" }] },
+      { id: "7", parentId: "1", title: "節", url: "https://example.com/b#part" }
+    ] },
+    { id: "9", parentId: "0", title: "管理", unmodifiable: "managed", children: [{ id: "10", parentId: "9", title: "C", url: "https://example.com/c" }] }
+  ] }];
+  const plan = planBookmarks(["https://example.com/", "https://example.com/b", "https://example.com/b", "https://example.com/c"].map(url => ({ title: "T", url })), tree);
+  assert.deepEqual(plan.add, [{ title: "T", url: "https://example.com/b" }]);
+  assert.equal(plan.skipped, 3);
+  assert.deepEqual(plan.folders.map(folder => folder.path), ["バー", "バー / 仕事"]);
 });

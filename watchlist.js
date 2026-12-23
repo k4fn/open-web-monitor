@@ -68,6 +68,29 @@ export async function openMonitorLinks(monitors, { createTab, markRead, onOpened
   return { opened, failed, readFailed };
 }
 
+// Splits monitors into pages to bookmark and pages whose URL is already bookmarked in any folder.
+export function planBookmarks(monitors, tree) {
+  const folders = [];
+  const known = new Set();
+  const normalize = url => { try { return new URL(url).href; } catch { return url; } };
+  const visit = (node, path) => {
+    if (node.url) { known.add(normalize(node.url)); return; }
+    const isRoot = !node.parentId;
+    const nextPath = isRoot ? [] : [...path, node.title || "（名称なし）"];
+    if (!isRoot && !node.unmodifiable) folders.push({ id: node.id, path: nextPath.join(" / "), type: node.folderType });
+    for (const child of node.children || []) visit(child, nextPath);
+  };
+  for (const node of tree) visit(node, []);
+  const add = [];
+  for (const monitor of monitors) {
+    const url = normalize(monitor.url);
+    if (known.has(url)) continue;
+    known.add(url);
+    add.push({ title: monitor.title, url: monitor.url });
+  }
+  return { folders, add, skipped: monitors.length - add.length };
+}
+
 export function selectableMonitorIds(visibleMonitors) {
   return visibleMonitors.map(monitor => monitor.id);
 }
