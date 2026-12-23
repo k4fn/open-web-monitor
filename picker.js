@@ -35,7 +35,12 @@
       :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
       input:not([type=checkbox]),select{min-width:0;border:1px solid var(--strong);border-radius:7px;background:var(--bg);padding:5px 9px}
       input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:var(--accent)}
-      .bar,.url-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:9px 14px;border-bottom:1px solid var(--line)}
+      .resize{flex:none;display:grid;place-items:center;height:12px;cursor:ns-resize;touch-action:none}
+      .resize::before{content:"";width:44px;height:4px;border-radius:2px;background:var(--strong)}
+      .resize:hover::before,.resize.dragging::before{background:var(--accent)}
+      .resize:focus-visible{outline-offset:-2px}
+      .bar{padding-top:4px!important}
+      .bar,.url-row{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:8px;padding:9px 14px;border-bottom:1px solid var(--line)}
       .bar strong{margin-right:6px}.spacer{flex:1}
       .mode.active.include{background:var(--inc);border-color:var(--accent);font-weight:600}
       .mode.active.ignore{background:var(--ign);border-color:var(--danger);font-weight:600}
@@ -43,7 +48,7 @@
       .bar .save:hover:not(:disabled){background:var(--accent);filter:brightness(1.08)}
       .close{border:0}
       .url-row label{font-weight:600}.url-row input{flex:1 1 260px}.url-row small,.muted,.empty{color:var(--muted);font-size:12px}
-      .content{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1.2fr);min-height:0;overflow:hidden}
+      .content{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1.2fr);grid-template-rows:minmax(0,1fr);flex:1 1 auto;min-height:0;overflow:hidden}
       .content.compact{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
       .content>section{padding:12px 14px;overflow:auto;min-width:0}
       .content>section+section{border-left:1px solid var(--line)}
@@ -66,6 +71,7 @@
       @media(max-width:860px){.panel{max-height:75vh}.content,.content.compact{display:block;overflow:auto}.content>section+section{border-left:0;border-top:1px solid var(--line)}}
     </style>
     <div class="panel" role="dialog" aria-label="監視する要素を選択">
+      <div class="resize" role="separator" aria-orientation="horizontal" aria-label="パネルの高さ" tabindex="0" title="ドラッグで高さを調整（ダブルクリックで元に戻す）"></div>
       <div class="bar"><strong id="heading"></strong>
         <button class="mode include active" data-mode="include">監視する要素を選ぶ</button><button class="mode ignore" data-mode="ignore">無視する要素を選ぶ</button><button class="whole">ページ全体</button>
         <span class="spacer"></span><button class="save"></button><button class="close" aria-label="閉じる">✕</button></div>
@@ -92,6 +98,51 @@
   const initialUrl = details.url || location.href;
   try { urlField.value = decodeURI(initialUrl); }
   catch { urlField.value = initialUrl; }
+  // --- Panel height: drag the top edge, use the arrow keys, or double-click to reset. ---
+  const panel = $(".panel");
+  const handle = $(".resize");
+  const HEIGHT_KEY = "pickerHeight";
+  function setHeight(height) {
+    if (!height) { panel.style.height = panel.style.maxHeight = ""; return; }
+    // Leave part of the page visible, also when the window shrinks later.
+    panel.style.maxHeight = "calc(100vh - 80px)";
+    panel.style.height = `${Math.round(Math.max(150, Math.min(height, innerHeight - 80)))}px`;
+  }
+  function saveHeight() {
+    const height = parseInt(panel.style.height, 10) || null;
+    chrome.storage.local.set({ [HEIGHT_KEY]: height }).catch(() => { /* only the remembered size is lost */ });
+  }
+  let drag = null;
+  let resized = false;
+  handle.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    handle.focus({ preventScroll: true });
+    drag = { y: event.clientY, height: panel.getBoundingClientRect().height, moved: false };
+    handle.setPointerCapture(event.pointerId);
+    handle.classList.add("dragging");
+  });
+  handle.addEventListener("pointermove", event => {
+    if (!drag || (!drag.moved && Math.abs(event.clientY - drag.y) < 3)) return;
+    drag.moved = resized = true;
+    setHeight(drag.height + drag.y - event.clientY);
+  });
+  handle.addEventListener("lostpointercapture", () => {
+    if (drag?.moved) saveHeight();
+    drag = null;
+    handle.classList.remove("dragging");
+  });
+  handle.addEventListener("dblclick", () => { resized = true; setHeight(null); saveHeight(); });
+  handle.addEventListener("keydown", event => {
+    const delta = { ArrowUp: 30, ArrowDown: -30 }[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    resized = true;
+    setHeight(panel.getBoundingClientRect().height + delta);
+    saveHeight();
+  });
+  chrome.storage.local.get(HEIGHT_KEY).then(data => { if (!resized) setHeight(data[HEIGHT_KEY]); }).catch(() => {});
+
   function selectedUrl() {
     const url = new URL(urlField.value.trim());
     if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("http または https の URL を入力してください");
