@@ -2,7 +2,10 @@
   if (globalThis.__openWebMonitorPicker) return;
   globalThis.__openWebMonitorPicker = true;
   const config = globalThis.__openWebMonitorPickerConfig || null;
-  let savedId = config?.id || null;
+  const templateId = config?.templateId || null;
+  const isNew = !config?.id && !templateId;
+  const details = config?.details || {};
+  let newTemplateId = null;
   delete globalThis.__openWebMonitorPickerConfig;
   const include = config?.selector ? [{ value: config.selector, candidates: [] }] : [];
   const ignore = (config?.ignoreSelectors || []).map(value => ({ value, candidates: [] }));
@@ -21,45 +24,74 @@
   document.documentElement.append(overlays);
   shadow.innerHTML = `
     <style>
-      *{box-sizing:border-box}button,input{font:inherit}button{cursor:pointer}button:disabled{opacity:.5;cursor:not-allowed}
-      .panel{font:14px/1.45 system-ui,"Noto Sans JP",sans-serif;color:#e8f2f0;background:#14252b;border-top:3px solid #17b89c;box-shadow:0 -12px 40px #0008;max-height:55vh;min-height:330px;display:flex;flex-direction:column}
-      .bar{display:flex;align-items:center;gap:12px;padding:9px 15px;border-bottom:1px solid #34464c}
-      .brand{font-weight:750;white-space:nowrap}.hint{font-size:11px;color:#aabec0;flex:1}.mode{border:1px solid #52656a;color:#dce7e7;background:#263b41;border-radius:6px;padding:6px 10px;white-space:nowrap}
-      .mode.active.include{background:#087b70;border-color:#17b89c;color:white}.mode.active.ignore{background:#a75b43;border-color:#e58a6b;color:white}
-      .save{background:#14a58f;border:0;color:white;border-radius:6px;padding:7px 12px;font-weight:700;white-space:nowrap}.whole{background:#263b41;border:1px solid #52656a;color:#dce7e7;border-radius:6px;padding:6px 9px}.close{border:0;background:none;color:#dbe5e5;font-size:22px;line-height:1}
-      .url-row{display:flex;align-items:center;gap:9px;padding:7px 14px;border-bottom:1px solid #34464c}.url-row label{font-size:11px;font-weight:700;white-space:nowrap}.url-row input{flex:1;min-width:0;background:#20343a;color:#eef6f5;border:1px solid #50676b;border-radius:5px;padding:6px 8px;font:12px ui-monospace,SFMono-Regular,monospace}.url-row button{background:#263b41;border:1px solid #52656a;color:#e8f2f0;border-radius:6px;padding:6px 9px;white-space:nowrap}.url-row small{font-size:10px;color:#adc2c3;min-width:130px}.content{display:grid;grid-template-columns:minmax(300px,1fr) minmax(320px,1fr);gap:0;min-height:0;flex:1}.selection{overflow:auto;padding:11px 14px}.preview-side{border-left:1px solid #34464c;display:flex;flex-direction:column;min-height:0;padding:11px 14px}
-      .group{margin-bottom:12px}.group-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;font-weight:700}.group-head em{font-size:11px;color:#9bb1b4;font-style:normal;font-weight:400}.rule{display:flex;gap:6px;align-items:center;margin:4px 0}.rule input,.rule select{background:#263b41;border:1px solid #4b6065;border-radius:5px;color:#eef6f5;padding:7px 8px;min-width:0;font:13px ui-monospace,SFMono-Regular,monospace}.rule input{flex:1}.rule select{width:155px}.rule input:focus,.rule select:focus{outline:2px solid #17b89c;outline-offset:1px}.rule small{min-width:50px;color:#adc3c4;text-align:right}.remove{background:transparent;border:0;color:#e2a79c;font-size:18px;padding:0 5px}.empty{font-size:11px;color:#8fa5a9;margin:4px 0}.preview-head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:700;margin-bottom:7px}.preview-head small{font-weight:400;color:#9bb1b4;margin-left:auto}.preview-head button{background:#263b41;color:#dce7e7;border:1px solid #52656a;border-radius:5px;padding:3px 7px;font-size:11px}.preview{background:#20343a;border:1px solid #435a5e;border-radius:6px;white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere;flex:1;min-height:140px;margin:0;padding:10px;font:13px/1.55 ui-monospace,SFMono-Regular,monospace;color:#eef6f5}.status{font-size:12px;color:#f0bc9f;min-height:22px;padding-top:5px}.legend{display:flex;gap:8px;align-items:center;font-size:11px;color:#b7c9c9}.legend i{display:inline-block;width:10px;height:10px;border:2px solid #17b89c;margin-right:4px}.legend i.red{border-color:#f17668}
-      @media(max-width:750px){.panel{max-height:72vh;min-height:320px}.hint{display:none}.content{grid-template-columns:1fr;overflow:auto}.selection{max-height:25vh}.preview-side{border-left:0;border-top:1px solid #34464c;min-height:150px}.bar,.url-row{flex-wrap:wrap}.brand{width:100%}.url-row input{flex:1 0 100%;order:2}.url-row small{display:none}.rule{flex-wrap:wrap}.rule select{width:100%;flex:0 0 100%}}
-
-      /* Light workspace surface; the selected page outlines keep their semantic colors. */
-      .panel{color:#252525;background:#fff;border-top:2px solid #23806e;box-shadow:0 -14px 50px #0004}
-      .bar,.url-row{border-color:#e9e9e7}
-      .brand{font-size:13px;letter-spacing:-.01em}
-      .hint,.url-row small,.group-head em,.preview-head small,.rule small,.empty,.legend{color:#787874}
-      .mode,.whole,.url-row button,.preview-head button{background:#fff;border-color:#d9d9d6;color:#555550}
-      .mode:hover,.whole:hover,.url-row button:hover,.preview-head button:hover{background:#f7f7f5}
-      .mode.active.include{background:#e8f3ef;border-color:#8bb9aa;color:#246b5d}
-      .mode.active.ignore{background:#fceeea;border-color:#e5b2a5;color:#a8503b}
-      .save{background:#252525;border-radius:6px}.save:hover{background:#444}
-      .close{color:#787874}.close:hover{color:#252525}
-      .url-row input,.rule input,.rule select{background:#fff;border-color:#d9d9d6;color:#252525}
-      .preview-side{border-color:#e9e9e7;background:#fafaf9}
-      .preview{background:#fff;border-color:#e9e9e7;color:#333330}
-      .status{color:#a8503b}
-      button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #23806e;outline-offset:2px}
-
+      :host{color-scheme:light dark}
+      *{box-sizing:border-box}[hidden]{display:none!important}
+      .panel{--bg:#fff;--text:#1d2524;--muted:#5f6c69;--line:#dfe5e3;--strong:#c8d1ce;--soft:#f4f6f5;--hover:#eaefed;--accent:#1c7a66;--on:#fff;--inc:#e3f0ec;--ign:#fbeae7;--danger:#b13f34;
+        font:13px/1.5 system-ui,"Yu Gothic UI","Noto Sans JP",sans-serif;color:var(--text);background:var(--bg);border-top:2px solid var(--accent);box-shadow:0 -12px 44px #0004;max-height:62vh;display:flex;flex-direction:column}
+      @media(prefers-color-scheme:dark){.panel{--bg:#1a201f;--text:#e5ebe9;--muted:#98a6a2;--line:#2c3533;--strong:#414d4a;--soft:#131817;--hover:#28312f;--accent:#54b79d;--on:#0d1f1a;--inc:#1f3a33;--ign:#3b2320;--danger:#ef8c80}}
+      button,input,select{font:inherit;color:inherit}
+      button{cursor:pointer;border:1px solid var(--strong);border-radius:7px;background:var(--bg);padding:5px 11px;white-space:nowrap}
+      button:hover:not(:disabled){background:var(--hover)}button:disabled{opacity:.5;cursor:not-allowed}
+      :focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+      input:not([type=checkbox]),select{min-width:0;border:1px solid var(--strong);border-radius:7px;background:var(--bg);padding:5px 9px}
+      input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:var(--accent)}
+      .bar,.url-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:9px 14px;border-bottom:1px solid var(--line)}
+      .bar strong{margin-right:6px}.spacer{flex:1}
+      .mode.active.include{background:var(--inc);border-color:var(--accent);font-weight:600}
+      .mode.active.ignore{background:var(--ign);border-color:var(--danger);font-weight:600}
+      .bar .save{background:var(--accent);border-color:var(--accent);color:var(--on);font-weight:700}
+      .bar .save:hover:not(:disabled){background:var(--accent);filter:brightness(1.08)}
+      .close{border:0}
+      .url-row label{font-weight:600}.url-row input{flex:1 1 260px}.url-row small,.muted,.empty{color:var(--muted);font-size:12px}
+      .content{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1.2fr);min-height:0;overflow:hidden}
+      .content.compact{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+      .content>section{padding:12px 14px;overflow:auto;min-width:0}
+      .content>section+section{border-left:1px solid var(--line)}
+      .group-head{margin-bottom:5px;font-weight:600}.group-head+.muted{margin:0}
+      .group+.group{margin-top:14px}
+      .rule{display:grid;grid-template-columns:96px minmax(0,1fr) auto auto;gap:6px;align-items:center;margin-bottom:6px}
+      .rule input{font-family:ui-monospace,Consolas,monospace;font-size:12px}.rule small{color:var(--muted);font-variant-numeric:tabular-nums}
+      .remove{border:0;padding:4px 8px}
+      p{margin:0}.empty{padding:2px 0}
+      .register{display:grid;gap:11px;align-content:start}
+      .register .label{display:block;margin-bottom:3px;color:var(--muted);font-size:12px;font-weight:600}
+      .register label.wide input{width:100%}
+      .interval{display:flex;gap:6px}.interval input{width:80px}
+      .tags{display:flex;flex-wrap:wrap;gap:5px 12px}.check{display:flex;align-items:center;gap:7px;cursor:pointer}
+      .preview-side{background:var(--soft)}
+      .preview-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}.preview-head strong{flex:1}
+      .preview{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:6px}
+      .status{padding:0 14px 9px;color:var(--danger)}.status:empty{display:none}
+      .status{padding-top:8px;border-top:1px solid var(--line)}
+      @media(max-width:860px){.panel{max-height:75vh}.content,.content.compact{display:block;overflow:auto}.content>section+section{border-left:0;border-top:1px solid var(--line)}}
     </style>
     <div class="panel" role="dialog" aria-label="監視する要素を選択">
-      <div class="bar"><span class="brand">要素セレクター</span><span class="hint">モードを選び、ページ上をクリックして追加</span><span class="legend"><span><i></i>監視</span><span><i class="red"></i>無視</span></span><button class="mode include active" data-mode="include">監視する要素</button><button class="mode ignore" data-mode="ignore">無視する要素</button><button class="whole" title="ページ全体を監視">全体</button><button class="save">選択を保存</button><button class="close" title="閉じる" aria-label="閉じる">×</button></div>
-      <div class="url-row"><label for="target-url">監視 URL</label><input id="target-url" type="url" spellcheck="false" aria-label="監視 URL"><button id="open-url">この URL で開く</button><small id="url-note"></small></div>
-      <div class="content"><div class="selection"><div class="group"><div class="group-head">監視する要素 <em>複数追加できます</em></div><div id="include-list"></div></div><div class="group"><div class="group-head">無視する要素 <em>監視範囲内から除外</em></div><div id="ignore-list"></div></div></div><div class="preview-side"><div class="preview-head">抽出プレビュー <small id="counts"></small><button id="refresh-preview" title="ページの現在の内容を再取得">↻ 更新</button></div><pre class="preview" id="preview"></pre><div class="status" id="status" role="status"></div></div></div>
+      <div class="bar"><strong id="heading"></strong>
+        <button class="mode include active" data-mode="include">監視する要素を選ぶ</button><button class="mode ignore" data-mode="ignore">無視する要素を選ぶ</button><button class="whole">ページ全体</button>
+        <span class="spacer"></span><button class="save"></button><button class="close" aria-label="閉じる">✕</button></div>
+      <div class="url-row"><label for="target-url">URL</label><input id="target-url" type="url" spellcheck="false"><button id="step-down" title="末尾の数字を1減らす" aria-label="末尾の数字を1減らす">−</button><button id="step-up" title="末尾の数字を1増やす" aria-label="末尾の数字を1増やす">＋</button><button id="open-url">開いて確認</button><small id="url-note"></small></div>
+      <div class="content">
+        <section><div class="group"><div class="group-head">監視する要素</div><div id="include-list"></div></div><div class="group"><div class="group-head">無視する要素</div><div id="ignore-list"></div></div></section>
+        <section class="register">
+          <label class="wide"><span class="label">名前</span><input id="title" maxlength="120" placeholder="空欄なら最初の確認時に設定"></label>
+          <div><span class="label">確認間隔</span><div class="interval"><input id="interval" type="number" min="1" step="1" aria-label="確認間隔"><select id="unit" aria-label="確認間隔の単位"><option value="1">分</option><option value="60">時間</option><option value="1440">日</option></select></div></div>
+          <div id="tag-group"><span class="label">タグ</span><div class="tags"></div></div>
+          <label class="check"><input id="notify" type="checkbox">変更が見つかったら通知する</label>
+          <label class="check"><input id="as-template" type="checkbox">テンプレートとして保存</label>
+          <label class="wide" id="template-row" hidden><span class="label">テンプレート名</span><input id="template-name" maxlength="80"></label>
+        </section>
+        <section class="preview-side"><div class="preview-head"><strong>取得される内容</strong><button id="refresh-preview">更新</button></div><small id="counts" class="muted"></small><div id="preview" class="preview"></div></section>
+      </div>
+      <div id="status" class="status" role="alert"></div>
     </div>`;
   document.documentElement.append(host);
 
   const $ = selector => shadow.querySelector(selector);
   const urlField = $("#target-url");
-  try { urlField.value = decodeURI(location.href); }
-  catch { urlField.value = location.href; }
+  let titleTouched = Boolean(details.title);
+  const initialUrl = details.url || location.href;
+  try { urlField.value = decodeURI(initialUrl); }
+  catch { urlField.value = initialUrl; }
   function selectedUrl() {
     const url = new URL(urlField.value.trim());
     if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("http または https の URL を入力してください");
@@ -68,11 +100,62 @@
   }
   function pageUrl() { const url = new URL(location.href); url.hash = ""; return url.href; }
   function updateUrlNote() {
-    try {
-      const same = selectedUrl() === pageUrl();
-      $("#url-note").textContent = same ? "このページをプレビュー中" : "新 URL を開いて確認してください";
-      $("#open-url").disabled = same;
-    } catch { $("#url-note").textContent = "URL を確認してください"; $("#open-url").disabled = false; }
+    let url = "";
+    try { url = selectedUrl(); } catch { /* shown below */ }
+    const same = url === pageUrl();
+    $("#url-note").textContent = !url ? "URL を確認してください" : same ? "" : "このまま登録できます。要素の有無は最初の確認時に調べます。";
+    $("#open-url").disabled = !url || same;
+    if (isNew && !titleTouched) $("#title").value = same ? document.title : "";
+  }
+  async function step(delta) {
+    const response = await chrome.runtime.sendMessage({ type: "stepUrl", url: urlField.value.trim(), delta });
+    if (!response?.ok) { $("#status").textContent = response?.error || "URL を変更できませんでした"; return; }
+    if (response.value === null) { $("#status").textContent = "変更できる数字が URL にありません。"; return; }
+    $("#status").textContent = "";
+    urlField.value = response.value;
+    updateUrlNote();
+  }
+  function readDetails() {
+    return {
+      title: $("#title").value.trim(), intervalMinutes: Number($("#interval").value) * Number($("#unit").value),
+      tagIds: [...shadow.querySelectorAll(".tags input:checked")].map(input => input.value),
+      notificationsEnabled: $("#notify").checked, templateName: $("#as-template").checked ? $("#template-name").value.trim() : ""
+    };
+  }
+  async function setupDetails() {
+    const minutes = details.intervalMinutes || 15;
+    const unit = [1440, 60, 1].find(size => minutes % size === 0);
+    $("#interval").value = minutes / unit; $("#unit").value = unit;
+    $("#notify").checked = details.notificationsEnabled !== false;
+    $("#title").value = details.title || "";
+    $("#template-name").value = details.templateName || "";
+    $("#as-template").checked = Boolean(details.templateName);
+    $("#template-row").hidden = !details.templateName;
+    $("#title").addEventListener("input", () => { titleTouched = Boolean($("#title").value.trim()); });
+    $("#as-template").addEventListener("change", event => {
+      $("#template-row").hidden = !event.target.checked;
+      if (event.target.checked) { $("#template-name").value ||= location.hostname; $("#template-name").select(); }
+    });
+    const response = await chrome.runtime.sendMessage({ type: "listTags" });
+    const tags = response?.ok ? response.value : [];
+    $("#tag-group").hidden = !tags.length;
+    for (const tag of tags) {
+      const label = document.createElement("label"); label.className = "check";
+      const input = document.createElement("input");
+      input.type = "checkbox"; input.value = tag.id; input.checked = Boolean(details.tagIds?.includes(tag.id));
+      label.append(input, tag.name);
+      shadow.querySelector(".tags").append(label);
+    }
+  }
+  function toast(text) {
+    const node = document.createElement("div");
+    node.textContent = text; node.setAttribute("role", "status");
+    Object.assign(node.style, {
+      position: "fixed", right: "20px", bottom: "20px", zIndex: "2147483647", padding: "11px 16px", borderRadius: "10px",
+      background: "#1d2a27", color: "#fff", font: "13px/1.5 system-ui,sans-serif", boxShadow: "0 12px 40px #0005"
+    });
+    document.documentElement.append(node);
+    setTimeout(() => node.remove(), 4000);
   }
   function clearHover() {
     if (hovered) { hovered.style.outline = oldOutline; hovered.style.outlineOffset = oldOffset; hovered = null; }
@@ -160,7 +243,7 @@
     container.replaceChildren();
     if (!rules.length) {
       const empty = document.createElement("p"); empty.className = "empty";
-      empty.textContent = kind === "include" ? "ページ上で監視したい場所をクリックしてください。" : "除外したい場所をクリックしてください。";
+      empty.textContent = kind === "include" ? "ページ上の監視したい場所をクリックしてください。複数選べます。" : "上のボタンで切り替えてから、除きたい場所をクリックしてください。";
       container.append(empty);
     }
     rules.forEach((rule, index) => {
@@ -230,7 +313,15 @@
   shadow.querySelectorAll(".mode").forEach(button => button.addEventListener("click", () => setMode(button.dataset.mode)));
   $(".whole").addEventListener("click", () => { include.splice(0, include.length, { value: "body", candidates: [] }); render(); });
   $("#refresh-preview").addEventListener("click", render);
-  if (config?.id) $(".save").textContent = "選択を更新";
+  $("#heading").textContent = templateId ? `テンプレート「${config.templateName}」` : isNew ? "監視を登録" : "監視する要素を変更";
+  $(".save").textContent = isNew ? "登録" : "保存";
+  $(".register").hidden = !isNew;
+  $(".content").classList.toggle("compact", !isNew);
+  $(".url-row").hidden = Boolean(templateId);
+  $("#step-down").addEventListener("click", () => step(-1));
+  $("#step-up").addEventListener("click", () => step(1));
+  // Keep page shortcuts from reacting to typing in the panel.
+  for (const type of ["keydown", "keypress", "keyup"]) host.addEventListener(type, event => event.stopPropagation());
   urlField.addEventListener("input", updateUrlNote);
   $("#open-url").addEventListener("click", async () => {
     try {
@@ -239,7 +330,10 @@
       const button = $("#open-url"); button.disabled = true;
       const response = await chrome.runtime.sendMessage({
         type: "pickerNavigate", url,
-        draft: { id: config?.id || null, selector: include.map(rule => rule.value.trim()).filter(Boolean).join(", "), ignoreSelectors: ignore.map(rule => rule.value.trim()).filter(Boolean) }
+        draft: {
+          id: config?.id || null, ...(isNew ? { details: { ...readDetails(), title: titleTouched ? $("#title").value.trim() : "" } } : {}),
+          selector: include.map(rule => rule.value.trim()).filter(Boolean).join(", "), ignoreSelectors: ignore.map(rule => rule.value.trim()).filter(Boolean)
+        }
       });
       if (!response?.ok) throw new Error(response?.error || "ページを開けませんでした");
       close();
@@ -253,20 +347,34 @@
     if (selector.length > 500) { $("#status").textContent = "監視セレクターは 500 文字以内にしてください。"; return; }
     try {
       const url = selectedUrl();
-      if (url !== pageUrl()) throw new Error("先に「この URL で開く」を押して変更先をプレビューしてください");
-      const result = globalThis.__openWebMonitorExtract(selector, ignoreSelectors);
-      if (!result.text) throw new Error("抽出テキストがありません。選択を見直してください。");
+      if (url === pageUrl() || templateId) {
+        const result = globalThis.__openWebMonitorExtract(selector, ignoreSelectors);
+        if (!result.text) throw new Error("抽出テキストがありません。選択を見直してください。");
+      } else {
+        for (const rule of [selector, ...ignoreSelectors]) document.querySelector(rule); // Syntax check only.
+      }
+      const values = readDetails();
+      if (isNew && $("#as-template").checked && !values.templateName) throw new Error("テンプレート名を入力してください");
+      if (templateId && config.linkedCount && !confirm(`このテンプレートを使用中の ${config.linkedCount} 件の監視に反映します。次の確認が新しい比較の基準になります。`)) return;
       $(".save").disabled = true;
-      const response = await chrome.runtime.sendMessage(savedId
-        ? { type: "update", id: savedId, patch: { url, selector, ignoreSelectors } }
-        : { type: "create", monitor: { url, title: document.title, selector, ignoreSelectors } });
-      if (!response?.ok) throw new Error(response?.error || "保存に失敗しました");
-      savedId = response.value?.id || savedId;
-      const opened = await chrome.runtime.sendMessage({ type: "openEditor", id: savedId });
-      if (!opened?.ok) {
-        $("#status").textContent = "選択は保存しました。編集画面を開けませんでした: " + (opened?.error || "再試行してください");
-        $(".save").disabled = false;
-        return;
+      const request = async message => {
+        const response = await chrome.runtime.sendMessage(message);
+        if (!response?.ok) throw new Error(response?.error || "保存に失敗しました");
+        return response.value;
+      };
+      if (templateId) {
+        const { affected } = await request({ type: "updateTemplate", id: templateId, patch: { selector, ignoreSelectors } });
+        toast(affected ? `テンプレートを保存し、${affected} 件の監視に反映しました` : "テンプレートを保存しました");
+      } else if (config?.id) {
+        await request({ type: "update", id: config.id, patch: { url, selector, ignoreSelectors } });
+        toast("監視する要素を保存しました");
+      } else {
+        const { title, templateName, ...settings } = values;
+        if (templateName && !newTemplateId) {
+          newTemplateId = (await request({ type: "createTemplate", template: { name: templateName, host: new URL(url).hostname, selector, ignoreSelectors, ...settings } })).id;
+        }
+        await request({ type: "create", monitor: { url, title, autoTitle: !title, selector, ignoreSelectors, ...settings, templateId: templateName ? newTemplateId : null } });
+        toast(templateName ? "監視を登録し、テンプレートを保存しました" : "監視を登録しました");
       }
       close();
     } catch (error) { $("#status").textContent = error.message; $(".save").disabled = false; }
@@ -277,5 +385,6 @@
   window.addEventListener("scroll", renderOverlays, true);
   window.addEventListener("resize", renderOverlays);
   updateUrlNote();
+  if (isNew) setupDetails().then(updateUrlNote).catch(error => { $("#status").textContent = error.message; });
   render();
 })();

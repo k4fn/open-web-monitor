@@ -1,134 +1,200 @@
-import { verificationGroups } from "./lib.js";
+import { verificationGroups, cleanUrl, siteHost, readableUrl } from "./lib.js";
+import { send, el, button, textInput, urlStepper, templateOptions, describeSettings, settingsFields, readSettings } from "./ui.js";
 
-const current = document.querySelector("#current");
-const message = document.querySelector("#message");
-const verificationAlert = document.querySelector("#verification-alert");
-const unreadShortcut = document.querySelector("#unread-shortcut");
+const $ = selector => document.querySelector(selector);
+const message = $("#message");
+const templateSelect = $("#template");
+const titleInput = $("#title");
+const pageNote = $("#page-note");
+const openPage = path => chrome.tabs.create({ url: chrome.runtime.getURL(path) });
+
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-const valid = tab?.url && /^https?:\/\//.test(tab.url);
-current.textContent = valid ? (tab.title || tab.url) : "このページは監視できません";
-document.querySelector("#whole").disabled = !valid;
-document.querySelector("#pick").disabled = !valid;
+const pageUrl = tab?.url && /^https?:\/\//.test(tab.url) ? cleanUrl(tab.url) : "";
+const urlInput = textInput("url", readableUrl(pageUrl), { type: "url", required: true, spellcheck: false, placeholder: "https://example.com/page" });
+$("#url-label").append(urlStepper(urlInput));
 
-function renderVerificationAlert(monitors) {
+let monitors = [], templates = [], tags = [];
+let titleTouched = false;
+let templateTouched = false;
+let noteVersion = 0;
+let justRegistered = "";
+
+function showMessage(text, error = false) {
+  message.textContent = text;
+  message.classList.toggle("error", error);
+}
+
+function currentUrl() {
+  try { return cleanUrl(urlInput.value.trim()); } catch { return ""; }
+}
+const currentTemplate = () => templates.find(item => item.id === templateSelect.value);
+
+function renderVerificationAlert() {
   const groups = verificationGroups(monitors);
-  verificationAlert.replaceChildren();
-  verificationAlert.hidden = !groups.length;
+  const alert = $("#verification-alert");
+  alert.replaceChildren();
+  alert.hidden = !groups.length;
   for (const group of groups) {
-    const row = document.createElement("div");
-    row.className = "verification-alert-item";
-    const title = document.createElement("strong");
-    title.textContent = `人間確認待ち: ${group.host} (${group.count}件)`;
-    const actions = document.createElement("div");
-    actions.className = "verification-alert-actions";
-    const open = document.createElement("button");
-    open.type = "button";
-    open.className = "small-button";
-    open.textContent = "認証を開く ↗";
+    const row = el("div", "verification-alert-item");
+    const open = button("認証を開く");
     open.addEventListener("click", () => chrome.tabs.create({ url: group.url, active: true }));
-    const resume = document.createElement("button");
-    resume.type = "button";
-    resume.className = "small-button primary";
-    resume.textContent = "再開";
+    const resume = button("再開", null, null, "primary");
     resume.addEventListener("click", async () => {
       resume.disabled = true;
       try {
-        const res = await chrome.runtime.sendMessage({ type: "resumeVerification", host: group.host });
-        if (!res?.ok) throw new Error(res?.error || "再開に失敗しました");
-        message.textContent = `${group.host} の監視 ${res.value.resumed} 件を再開しました。`;
-        await showExisting();
-      } catch (error) { message.textContent = error.message; resume.disabled = false; }
+        const result = await send("resumeVerification", { host: group.host });
+        showMessage(`${group.host} の監視 ${result.resumed} 件を再開しました。`);
+        await refresh();
+      } catch (error) { showMessage(error.message, true); resume.disabled = false; }
     });
+    const actions = el("div", "row-actions");
     actions.append(open, resume);
-    row.append(title, actions);
-    verificationAlert.append(row);
+    row.append(el("strong", "", `人間確認待ち: ${group.host}（${group.count} 件）`), actions);
+    alert.append(row);
   }
 }
 
-function renderUnreadShortcut(monitors) {
-  const unreadMonitors = monitors.filter(m => !m.trashedAt && m.history?.some(entry => !entry.read)).length;
-  unreadShortcut.hidden = unreadMonitors === 0;
-  if (unreadMonitors > 0) {
-    unreadShortcut.textContent = `未読の変更を見る（${unreadMonitors} 件） ↗`;
-  }
+function renderUnread() {
+  const count = monitors.filter(monitor => !monitor.trashedAt && monitor.history?.some(entry => !entry.read)).length;
+  $("#unread-shortcut").hidden = !count;
+  $("#unread-shortcut").textContent = `未読の変更を見る（${count} 件）`;
 }
 
 function statusTone(monitor) {
   if (monitor.pausedReason === "verification" || monitor.status === "verification") return "verification";
   if (!monitor.enabled) return "paused";
-  if (monitor.status === "error") return "error";
-  return "ok";
+  return monitor.status === "error" ? "error" : "ok";
 }
 
-async function showExisting() {
-  const response = await chrome.runtime.sendMessage({ type: "list" });
-  if (!response?.ok) return;
-  renderVerificationAlert(response.value);
-  renderUnreadShortcut(response.value);
-  if (!valid) return;
-  const currentUrl = new URL(tab.url); currentUrl.hash = "";
-  const matches = response.value.filter(monitor => !monitor.trashedAt && monitor.url === currentUrl.href);
-  const section = document.querySelector("#existing");
-  section.hidden = !matches.length;
-  document.querySelector("#existing-count").textContent = `${matches.length} 件`;
-  const items = document.querySelector("#existing-list");
+function renderExisting() {
+  const url = currentUrl();
+  const matches = url ? monitors.filter(monitor => !monitor.trashedAt && monitor.url === url) : [];
+  $("#existing").hidden = !matches.length;
+  $("#existing-count").textContent = `${matches.length} 件`;
+  const items = $("#existing-list");
   items.replaceChildren();
   for (const monitor of matches.slice(0, 4)) {
-    const row = document.createElement("div");
-    row.className = "existing-row";
-    const open = document.createElement("button");
-    open.type = "button"; open.className = "existing-item";
-    const dot = document.createElement("span");
-    dot.className = "dot " + statusTone(monitor);
-    const label = document.createElement("span");
-    label.className = "existing-title";
-    label.textContent = monitor.title;
-    open.append(dot, label);
+    const row = el("div", "existing-row");
+    const open = button("", null, null, "existing-item");
+    open.append(el("span", "dot " + statusTone(monitor)), el("span", "existing-title", monitor.title));
     open.title = "監視の詳細を開く";
-    open.addEventListener("click", () => chrome.tabs.create({ url: chrome.runtime.getURL(`dashboard.html#${monitor.id}`) }));
-    const checkBtn = document.createElement("button");
-    checkBtn.type = "button"; checkBtn.className = "existing-check";
-    checkBtn.textContent = "↻"; checkBtn.title = "今すぐ確認";
-    checkBtn.disabled = !monitor.enabled;
-    checkBtn.addEventListener("click", async () => {
-      checkBtn.disabled = true;
-      message.textContent = "確認しています…";
+    open.addEventListener("click", () => openPage(`dashboard.html#${monitor.id}`));
+    const check = button("確認", null, null, "text-button");
+    check.disabled = !monitor.enabled;
+    check.addEventListener("click", async () => {
+      check.disabled = true;
+      showMessage("確認しています…");
       try {
-        const res = await chrome.runtime.sendMessage({ type: "check", id: monitor.id });
-        if (!res?.ok) throw new Error(res?.error || "確認に失敗しました");
-        message.textContent = res.value.status === "error" || res.value.status === "verification"
-          ? res.value.error
-          : "確認が完了しました。";
-        await showExisting();
-      } catch (error) { message.textContent = error.message; checkBtn.disabled = false; }
+        const result = await send("check", { id: monitor.id });
+        const failed = result.status === "error" || result.status === "verification";
+        showMessage(failed ? result.error : "確認が完了しました。", failed);
+        await refresh();
+      } catch (error) { showMessage(error.message, true); check.disabled = false; }
     });
-    row.append(open, checkBtn);
+    row.append(open, check);
     items.append(row);
   }
-  if (matches.length > 4) {
-    const more = document.createElement("p"); more.className = "existing-more";
-    more.textContent = `ほか ${matches.length - 4} 件`; items.append(more);
-  }
+  if (matches.length > 4) items.append(el("p", "hint", `ほか ${matches.length - 4} 件`));
 }
-showExisting().catch(() => {});
 
-document.querySelector("#whole").addEventListener("click", async () => {
+async function updateNote() {
+  const version = ++noteVersion;
+  const url = currentUrl();
+  const template = currentTemplate();
+  const duplicate = url !== justRegistered && monitors.some(monitor => !monitor.trashedAt && monitor.url === url);
+  const notes = duplicate ? ["この URL は登録済みです。"] : [];
+  let warning = duplicate;
+  if (url && url !== pageUrl && url !== justRegistered) notes.push("要素の有無は最初の確認時に調べます。");
+  else if (url && url !== justRegistered && template?.selector) {
+    try {
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["extract.js"] });
+      const [{ result }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: (selector, ignore) => {
+          try { return globalThis.__openWebMonitorExtract(selector, ignore).matchCount; } catch { return 0; }
+        },
+        args: [template.selector, template.ignoreSelectors]
+      });
+      if (!result) warning = true;
+      notes.push(result ? `このページで ${result} 個の要素が見つかりました。` : "このページでは監視する要素が見つかりません。");
+    } catch { /* The page does not allow inspection; the first check reports the result. */ }
+  }
+  if (version !== noteVersion) return;
+  pageNote.textContent = notes.join(" ");
+  pageNote.classList.toggle("warning", warning);
+}
+
+function sync() {
+  const url = currentUrl();
+  const changed = url !== pageUrl;
+  if (!titleTouched) {
+    titleInput.value = changed ? "" : tab?.title || "";
+    titleInput.placeholder = "空欄なら最初の確認時にページ名を設定";
+  }
+  const template = currentTemplate();
+  $("#details").hidden = Boolean(template);
+  $("#summary").textContent = template ? describeSettings(template, tags) : "ページ全体を監視します。";
+  $("#pick").disabled = !pageUrl;
+  $("#pick").hidden = Boolean(template);
+  $("#submit").disabled = !url;
+  renderExisting();
+  updateNote();
+}
+
+function suggestTemplate() {
+  const host = siteHost(currentUrl());
+  const previous = templateSelect.value;
+  const suggested = templates.filter(item => host && item.host === host).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  templateOptions(templateSelect, templates, host, templateTouched ? previous : suggested?.id, "使わない");
+}
+
+async function refresh() {
+  [monitors, templates, tags] = await Promise.all([send("list"), send("listTemplates"), send("listTags")]);
+  renderVerificationAlert();
+  renderUnread();
+  suggestTemplate();
+  sync();
+}
+
+urlInput.addEventListener("input", () => { showMessage(""); justRegistered = ""; suggestTemplate(); sync(); });
+titleInput.addEventListener("input", () => { titleTouched = Boolean(titleInput.value.trim()); });
+templateSelect.addEventListener("change", () => { templateTouched = true; sync(); });
+
+$("#register").addEventListener("submit", async event => {
+  event.preventDefault();
+  const submit = $("#submit");
+  submit.disabled = true;
   try {
-    const result = await chrome.runtime.sendMessage({ type: "create", monitor: { url: tab.url, title: tab.title } });
-    if (!result.ok) throw new Error(result.error);
-    message.textContent = "監視に追加しました。最初の確認は約 1 分以内です。";
-    await showExisting();
-  } catch (error) { message.textContent = error.message; }
+    const title = titleInput.value.trim();
+    const template = currentTemplate();
+    const url = cleanUrl(urlInput.value.trim());
+    await send("create", { monitor: {
+      url, title, autoTitle: !title, ...(template ? { templateId: template.id } : readSettings($("#details-body")))
+    } });
+    titleTouched = false;
+    justRegistered = url;
+    await refresh();
+    showMessage("登録しました。約 1 分以内に最初の確認をします。");
+  } catch (error) { showMessage(error.message, true); }
+  finally { submit.disabled = !currentUrl(); }
 });
 
-document.querySelector("#pick").addEventListener("click", async () => {
+$("#pick").addEventListener("click", async () => {
   try {
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["extract.js"] });
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["picker.js"] });
+    const target = { tabId: tab.id };
+    const details = { ...readSettings($("#details-body")), title: titleTouched ? titleInput.value.trim() : "", url: currentUrl() };
+    await chrome.scripting.executeScript({ target, files: ["extract.js"] });
+    await chrome.scripting.executeScript({ target, func: config => { globalThis.__openWebMonitorPickerConfig = config; }, args: [{ details }] });
+    await chrome.scripting.executeScript({ target, files: ["picker.js"] });
     window.close();
-  } catch (error) { message.textContent = error.message; }
+  } catch (error) { showMessage(error.message, true); }
 });
 
-unreadShortcut.addEventListener("click", () => chrome.tabs.create({ url: chrome.runtime.getURL("dashboard.html?view=unread") }));
-document.querySelector("#dashboard").addEventListener("click", () => chrome.tabs.create({ url: chrome.runtime.getURL("dashboard.html") }));
-document.querySelector("#open-settings").addEventListener("click", () => chrome.tabs.create({ url: chrome.runtime.getURL("settings.html") }));
+$("#unread-shortcut").addEventListener("click", () => openPage("dashboard.html?view=unread"));
+$("#dashboard").addEventListener("click", () => openPage("dashboard.html"));
+$("#open-settings").addEventListener("click", () => openPage("settings.html"));
+
+try {
+  await refresh();
+  $("#details-body").append(settingsFields({}, tags, { selectors: false, onError: error => showMessage(error.message, true) }));
+} catch (error) { showMessage(error.message, true); }

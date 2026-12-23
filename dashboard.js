@@ -1,26 +1,36 @@
-import { cleanUrl, intervalParts, intervalFromParts, intervalLabel, verificationGroups } from "./lib.js";
+import { cleanUrl, siteHost, readableUrl, intervalFromParts, intervalLabel, verificationGroups } from "./lib.js";
+import { CHANGE_LABELS, changeLocation, changeSummary } from "./diff.js";
 import { visibleMonitorsForView, openMonitorLinks, selectableMonitorIds, monitorHosts } from "./watchlist.js";
+import { send, el, button, field, textInput, urlStepper, templateOptions, describeSettings, settingsFields, readSettings } from "./ui.js";
 
-const list = document.querySelector("#list");
-const search = document.querySelector("#search");
-const hostFilter = document.querySelector("#host-filter");
-const statusFilter = document.querySelector("#status-filter");
-const sort = document.querySelector("#sort");
-const editDialog = document.querySelector("#edit-dialog");
-const bulkDialog = document.querySelector("#bulk-dialog");
-const bulkEditDialog = document.querySelector("#bulk-edit-dialog");
-const bulkUrls = document.querySelector("#bulk-urls");
-const bulkPreview = document.querySelector("#bulk-preview");
-const bulkSubmit = document.querySelector("#bulk-submit");
+const $ = selector => document.querySelector(selector);
+const list = $("#list");
+const search = $("#search");
+const hostFilter = $("#host-filter");
+const statusFilter = $("#status-filter");
+const sort = $("#sort");
+const detailPane = $("#detail");
+const addDialog = $("#add-dialog");
+const bulkDialog = $("#bulk-dialog");
+const bulkEditDialog = $("#bulk-edit-dialog");
+const bulkUrls = $("#bulk-urls");
+const bulkPreview = $("#bulk-preview");
+const bulkSubmit = $("#bulk-submit");
 let monitors = [];
 let visibleMonitors = [];
-const selectedIds = new Set();
 let tags = [];
+let templates = [];
+const selectedIds = new Set();
 let view = new URLSearchParams(location.search).get("view") || "all";
 let selectedTag = new URLSearchParams(location.search).get("tag");
 const recentlyRead = new Set();
+// Entries that were unread when their monitor was opened; they stay marked until another one is opened.
+let freshEntries = new Set();
+// { kind: "monitor" | "template", id, tab }; a template without an id is a new one.
+let open = null;
+let detailDirty = false;
+let detailSignature = "";
 let toastTimer;
-let pendingRefresh = false;
 let refreshTimer;
 let bulkPreviewTimer;
 let bulkPreviewVersion = 0;
@@ -55,27 +65,6 @@ function showToast(message, error = false) {
   toastTimer = setTimeout(() => { toast.hidden = true; }, 4500);
 }
 
-async function send(type, payload = {}) {
-  const result = await chrome.runtime.sendMessage({ type, ...payload });
-  if (!result?.ok) throw new Error(result?.error === "不明な操作です" ? "拡張機能を再読み込みしてください" : result?.error || "操作に失敗しました");
-  return result.value;
-}
-
-function el(tag, className, content) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (content !== undefined) node.textContent = content;
-  return node;
-}
-
-function button(label, action, id, className = "small-button") {
-  const node = el("button", className, label);
-  node.type = "button";
-  node.dataset.action = action;
-  node.dataset.id = id;
-  return node;
-}
-
 function dateText(value) { return value ? new Date(value).toLocaleString("ja-JP") : "未確認"; }
 function shortDateText(value) {
   if (!value) return "未確認";
@@ -95,207 +84,260 @@ function nextCheckHint(monitor) {
   return mins ? `次回: 約 ${hours} 時間 ${mins} 分後` : `次回: 約 ${hours} 時間後`;
 }
 
-function editField(labelText, name, value, type = "text", className = "") {
-  const label = el("label", className);
-  label.append(el("span", "field-label", labelText));
-  const input = el("input");
-  input.name = name; input.type = type; input.value = value;
-  label.append(input);
-  return label;
+const isUnread = monitor => Boolean(monitor.history?.some(entry => !entry.read));
+const isVerification = monitor => monitor.pausedReason === "verification" || monitor.status === "verification";
+const linkedMonitors = id => monitors.filter(monitor => monitor.templateId === id && !monitor.trashedAt);
+const onError = error => showToast(error.message, true);
+
+function statusOf(monitor) {
+  if (monitor.trashedAt) return ["paused", "ごみ箱"];
+  if (isVerification(monitor)) return ["verification", "認証待ち"];
+  if (!monitor.enabled) return ["paused", "停止中"];
+  if (monitor.status === "error") return ["error", "エラー"];
+  return monitor.status === "new" ? ["new", "初回の確認待ち"] : ["ok", "稼働中"];
 }
 
-function renderDiffParagraph(changed, prefix, suffix, markClass) {
-  const p = el("p");
-  if (prefix) p.append(el("span", "diff-context", prefix));
-  if (changed) {
-    const mark = el("mark", markClass, changed);
-    p.append(mark);
-  } else if (!prefix && !suffix) {
-    p.append(el("span", "diff-context", "（空）"));
+function latestSummary(monitor) {
+  if (monitor.status === "error" || isVerification(monitor)) return monitor.error || "";
+  const entry = monitor.history?.[0];
+  if (entry?.changes?.length) return changeSummary(entry.changes[0]) + (entry.changeCount > 1 ? `　ほか ${entry.changeCount - 1} か所` : "");
+  return monitor.text === null ? "初回の確認待ち" : monitor.text || "（空のテキスト）";
+}
+
+// --- Detail pane ---
+function detailHead(title, url, status) {
+  const head = el("div", "detail-head");
+  const copy = el("div");
+  copy.append(el("h2", "", title));
+  if (url) {
+    const link = el("a", "detail-url", readableUrl(url));
+    link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer";
+    copy.append(link);
   }
-  if (suffix) p.append(el("span", "diff-context", suffix));
-  return p;
+  if (status) copy.append(el("p", "detail-status", status));
+  const close = button("✕", "closeDetail", null, "icon-button detail-close");
+  close.setAttribute("aria-label", "詳細を閉じる");
+  head.append(copy, close);
+  return head;
 }
 
-function renderDetail(monitor, initialTab = "settings") {
-  const detail = el("div", "detail");
-  const isVerification = monitor.pausedReason === "verification" || monitor.status === "verification";
-  const historyCount = monitor.history?.length || 0;
+function renderSegments(segments) {
+  const text = el("p", "change-text");
+  for (const [op, value] of segments) text.append(op ? el(op < 0 ? "del" : "ins", "", value) : value);
+  return text;
+}
 
-  const head = el("div", "edit-head");
-  const headCopy = el("div", "edit-head-copy");
-  const titleLink = el("a", "edit-title-link", monitor.title || new URL(monitor.url).hostname);
-  titleLink.href = monitor.url; titleLink.target = "_blank"; titleLink.rel = "noopener noreferrer";
-  const heading = el("h3");
-  heading.append(titleLink);
-  headCopy.append(heading, el("p", "edit-url-sub", decodeURI(monitor.url)));
-  const headActions = el("div", "edit-head-actions");
-  const close = button("✕", "closeEdit", monitor.id, "small-button edit-close");
-  close.setAttribute("aria-label", "詳細画面を閉じる");
-  headActions.append(button("ページで要素を選び直す ↗", "openPicker", monitor.id, "secondary"), close);
-  head.append(headCopy, headActions);
-  detail.append(head);
-
-  const tabBar = el("div", "detail-tabs");
-  tabBar.setAttribute("role", "tablist");
-  const settingsTab = el("button", "detail-tab" + (initialTab === "settings" ? " active" : ""), "監視の設定");
-  settingsTab.type = "button"; settingsTab.dataset.tab = "settings"; settingsTab.setAttribute("role", "tab");
-  const historyTab = el("button", "detail-tab" + (initialTab === "history" ? " active" : ""));
-  historyTab.type = "button"; historyTab.dataset.tab = "history"; historyTab.setAttribute("role", "tab");
-  historyTab.append(document.createTextNode("変更履歴・現在の内容 "));
-  if (historyCount) historyTab.append(el("span", "tab-badge", String(historyCount)));
-  tabBar.append(historyTab, settingsTab);
-  detail.append(tabBar);
-
-  // --- History & Current Content Panel ---
-  const historyPanel = el("div", "detail-panel");
-  historyPanel.dataset.panel = "history";
-  historyPanel.hidden = initialTab !== "history";
-
-  if (monitor.error) {
-    const note = el("div", isVerification ? "detail-alert verification" : "detail-alert error");
-    note.append(el("p", "", `${isVerification ? "認証待ち" : "前回のエラー"}: ${monitor.error}`));
-    if (isVerification) {
-      const noteActions = el("div", "detail-alert-actions");
-      const openBtn = el("button", "secondary", "認証ページを開く ↗");
-      openBtn.type = "button"; openBtn.dataset.action = "openVerification"; openBtn.dataset.url = monitor.verificationUrl || monitor.url;
-      const resumeBtn = el("button", "primary", "認証後に再開");
-      resumeBtn.type = "button"; resumeBtn.dataset.action = "resumeVerification"; resumeBtn.dataset.host = new URL(monitor.url).hostname.toLowerCase();
-      noteActions.append(openBtn, resumeBtn);
-      note.append(noteActions);
+function renderEntry(monitor, entry) {
+  const article = el("article", "entry");
+  const head = el("div", "entry-head");
+  head.append(el("h3", "", entry.changes ? `${entry.changeCount} か所の変更` : "変更"));
+  if (!entry.read || freshEntries.has(entry.id)) head.append(el("span", "unread-pill", "新着"));
+  head.append(el("time", "", dateText(entry.at)));
+  const items = el("ol", "change-list");
+  if (entry.changes) {
+    if (!monitor.trashedAt) {
+      const show = button("ページで見る", "showChanges", monitor.id, "secondary");
+      show.dataset.entry = entry.id;
+      head.append(show);
     }
-    historyPanel.append(note);
-  }
-
-  const snapshotSection = el("section", "snapshot-section");
-  const snapshotHead = el("div", "snapshot-head");
-  snapshotHead.append(el("h4", "", "現在の取得内容"));
-  const snapshotMeta = el("div", "snapshot-meta");
-  const currentText = monitor.text === null ? "" : monitor.text;
-  snapshotMeta.append(el("span", "", monitor.text === null ? "未取得" : `${currentText.length.toLocaleString()} 文字 · 最終確認 ${dateText(monitor.lastCheckAt)}`));
-  if (currentText) {
-    const copyBtn = button("コピー", "copyText", monitor.id, "small-button");
-    snapshotMeta.append(copyBtn);
-  }
-  snapshotHead.append(snapshotMeta);
-  snapshotSection.append(snapshotHead);
-  const snapshotBody = el("pre", "snapshot-text", monitor.text === null ? "初回の確認待ちです。" : currentText || "（空のテキスト）");
-  snapshotSection.append(snapshotBody);
-  historyPanel.append(snapshotSection);
-
-  historyPanel.append(el("h4", "history-title", "変更履歴"));
-  if (!historyCount) {
-    historyPanel.append(el("p", "empty-history", "まだ変更は記録されていません。"));
+    entry.changes.forEach((change, index) => {
+      const item = el("li"), copy = el("div"), place = el("div", "change-place");
+      place.append(el("span", "change-type " + change.type, CHANGE_LABELS[change.type]), el("span", "", changeLocation(change)));
+      copy.append(place, renderSegments(change.segments));
+      item.append(el("span", "change-number", String(index + 1)), copy);
+      items.append(item);
+    });
+    if (entry.changeCount > entry.changes.length) {
+      const more = el("li");
+      more.append(el("span"), el("span", "hint", `ほか ${entry.changeCount - entry.changes.length} か所は省略しました`));
+      items.append(more);
+    }
   } else {
-    for (const entry of monitor.history || []) {
-      const item = el("article", `history-item${entry.read ? "" : " new"}`);
-      const itemHead = el("div", "history-item-head");
-      itemHead.append(el("time", "", dateText(entry.at)));
-      if (!entry.read) itemHead.append(el("span", "history-unread-tag", "未読"));
-      item.append(itemHead);
-      const removed = el("div", "diff-removed");
-      removed.append(el("span", "diff-label", "変更前"), renderDiffParagraph(entry.before, entry.prefix, entry.suffix, "diff-mark-del"));
-      const added = el("div", "diff-added");
-      added.append(el("span", "diff-label", "変更後"), renderDiffParagraph(entry.after, entry.prefix, entry.suffix, "diff-mark-add"));
-      item.append(removed, added);
-      historyPanel.append(item);
-    }
+    // Recorded before places were tracked separately.
+    const item = el("li");
+    const segments = [[0, entry.prefix || ""], [-1, entry.before || ""], [1, entry.after || ""], [0, entry.suffix || ""]].filter(segment => segment[1]);
+    item.append(el("span", "change-number", "1"), renderSegments(segments));
+    items.append(item);
   }
-  detail.append(historyPanel);
+  article.append(head, items);
+  return article;
+}
 
-  // --- Settings Panel ---
-  const settingsPanel = el("div", "detail-panel");
-  settingsPanel.dataset.panel = "settings";
-  settingsPanel.hidden = initialTab !== "settings";
+function renderHistory(monitor) {
+  const panel = el("div");
+  if (monitor.error) {
+    const alert = el("div", "alert" + (isVerification(monitor) ? " verification" : ""));
+    alert.append(el("p", "", monitor.error));
+    if (isVerification(monitor)) alert.append(verificationActions(monitor.verificationUrl || monitor.url, siteHost(monitor.url)));
+    panel.append(alert);
+  }
+  for (const entry of monitor.history || []) panel.append(renderEntry(monitor, entry));
+  if (!monitor.history?.length) {
+    const empty = el("div", "empty");
+    empty.append(el("strong", "", "まだ変更はありません"), el("p", "", monitor.text === null ? "最初の確認で比較の基準を作ります。" : "次に内容が変わると、変更箇所をここに表示します。"));
+    panel.append(empty);
+  }
+  return panel;
+}
 
+function renderContent(monitor) {
+  const panel = el("div");
+  const head = el("div", "snapshot-head");
+  head.append(el("span", "hint", monitor.text === null ? "未取得" : `${monitor.text.length.toLocaleString()} 文字 · ${dateText(monitor.lastCheckAt)} に取得`));
+  if (monitor.text) head.append(button("コピー", "copyText", monitor.id, "text-button"));
+  panel.append(head, el("pre", "snapshot", monitor.text === null ? "最初の確認を待っています。" : monitor.text || "（空のテキスト）"));
+  return panel;
+}
+
+function formFooter(...actions) {
+  const footer = el("div", "form-footer");
+  const save = button("保存", null, null, "primary"); save.type = "submit";
+  footer.append(save, ...actions);
+  return footer;
+}
+
+function renderMonitorSettings(monitor) {
   const form = el("form", "edit-form");
-  form.dataset.id = monitor.id;
-
-  const basics = el("div", "edit-section");
-  basics.append(el("h4", "", "基本情報"));
-  const basicsGrid = el("div", "edit-basics-grid");
-  basicsGrid.append(editField("名前", "title", monitor.title), editField("監視する URL", "url", decodeURI(monitor.url), "url", "url-edit"));
-  basics.append(basicsGrid);
-  form.append(basics);
-
-  const ruleGrid = el("div", "edit-rules-grid");
-  const target = el("section", "edit-section");
-  target.append(el("h4", "", "監視する要素"), el("p", "section-hint", "CSS セレクターを指定します。空欄ならページ全体を監視します。"));
-  target.append(editField("CSS セレクター", "selector", monitor.selector, "text", "selector-edit"));
-  ruleGrid.append(target);
-  const ignore = el("section", "edit-section");
-  ignore.append(el("h4", "", "無視する要素"), el("p", "section-hint", "監視範囲から除く CSS セレクターを、1 行に 1 つ入力します。"));
-  const ignoreLabel = el("label", "ignore-edit");
-  ignoreLabel.append(el("span", "field-label", "除外する CSS セレクター"));
-  const ignoreInput = el("textarea"); ignoreInput.name = "ignoreSelectors";
-  ignoreInput.rows = 4; ignoreInput.value = (monitor.ignoreSelectors || []).join("\n");
-  ignoreInput.placeholder = ".advertisement\narticle header";
-  ignoreLabel.append(ignoreInput); ignore.append(ignoreLabel); ruleGrid.append(ignore);
-  form.append(ruleGrid);
-
-  const tagSection = el("section", "edit-section");
-  tagSection.append(el("h4", "", "タグ"));
-  const tagChoices = el("div", "tag-choices");
-  for (const tag of tags) {
-    const label = el("label", "tag-choice");
-    const checkbox = el("input"); checkbox.type = "checkbox"; checkbox.name = "tagIds"; checkbox.value = tag.id;
-    checkbox.checked = (monitor.tagIds || []).includes(tag.id);
-    label.append(checkbox, el("span", "", tag.name)); tagChoices.append(label);
+  form.dataset.form = "monitor"; form.dataset.id = monitor.id;
+  const url = textInput("url", readableUrl(monitor.url), { type: "url", required: true, spellcheck: false });
+  form.append(field("名前", textInput("title", monitor.title, { maxLength: 120 })), field("URL", urlStepper(url)));
+  const template = templates.find(item => item.id === monitor.templateId);
+  if (template) {
+    const box = el("div", "linked");
+    box.append(el("strong", "", `テンプレート「${template.name}」に連動中`), el("p", "", "下の設定はテンプレートで管理しています。"));
+    const actions = el("div", "row-actions");
+    actions.append(button("テンプレートを編集", "openTemplate", template.id), button("連動を解除して個別に編集", "unlinkTemplate", monitor.id));
+    box.append(actions);
+    form.append(box);
+  } else {
+    const row = el("div", "inline");
+    const select = el("select"); select.name = "templateChoice";
+    templateOptions(select, templates, siteHost(monitor.url), "", templates.length ? "選択してください" : "テンプレートがありません");
+    select.setAttribute("aria-label", "適用するテンプレート");
+    row.append(select, button("適用", "applyTemplate", monitor.id), button("この設定から作成", "saveAsTemplate", monitor.id));
+    const group = el("div", "field");
+    group.append(el("span", "field-label", "テンプレート"), row);
+    const pick = el("div", "row-actions");
+    pick.append(button("ページから要素を選び直す", "openPicker", monitor.id));
+    form.append(group, pick);
   }
-  tagSection.append(tagChoices);
-  const tagCreate = el("div", "tag-create");
-  const tagName = el("input"); tagName.type = "text"; tagName.className = "tag-create-input";
-  tagName.placeholder = "新しいタグ名"; tagName.maxLength = 80; tagName.setAttribute("aria-label", "新しいタグ名");
-  tagCreate.append(tagName, button("タグを作成して選択", "createTagInEditor", monitor.id, "secondary"));
-  tagSection.append(tagCreate); form.append(tagSection);
+  form.append(settingsFields(monitor, tags, { locked: Boolean(template), onError }), formFooter());
+  return form;
+}
 
-  const schedule = el("section", "edit-section schedule-section");
-  schedule.append(el("h4", "", "確認間隔"), el("p", "section-hint", "1 分〜7 日。Chrome が起動中に確認します。"));
-  const interval = el("div", "interval-editor");
-  const parts = intervalParts(monitor.intervalMinutes);
-  const amountLabel = editField("間隔", "intervalValue", parts.value, "number");
-  const amount = amountLabel.querySelector("input"); amount.min = "1"; amount.step = "1"; amount.required = true;
-  const unitLabel = el("label"); unitLabel.append(el("span", "field-label", "単位"));
-  const unit = el("select"); unit.name = "intervalUnit";
-  for (const [value, text] of [["minute", "分"], ["hour", "時間"], ["day", "日"]]) {
-    const option = el("option", "", text); option.value = value; option.selected = value === parts.unit; unit.append(option);
+function renderMonitor(monitor) {
+  const root = el("div", "detail");
+  const status = [statusOf(monitor)[1], `最終確認 ${dateText(monitor.lastCheckAt)}`, ...(monitor.enabled && !monitor.trashedAt ? [nextCheckHint(monitor)] : [])].join(" · ");
+  root.append(detailHead(monitor.title, monitor.url, status));
+  const actions = el("div", "detail-actions");
+  if (monitor.trashedAt) {
+    actions.append(button("復元", "restore", monitor.id, "primary"), button("完全に削除", "deletePermanently", monitor.id, "secondary danger"));
+  } else {
+    const check = button("今すぐ確認", "check", monitor.id, "primary"); check.disabled = !monitor.enabled;
+    actions.append(check, button(monitor.enabled ? "停止" : "再開", "toggle", monitor.id), button("複製", "duplicate", monitor.id),
+      button("複数の URL に複製", "bulkDuplicate", monitor.id), button("ごみ箱へ", "delete", monitor.id, "secondary danger"));
   }
-  unitLabel.append(unit); interval.append(amountLabel, unitLabel);
-  schedule.append(interval);
-  const presets = el("div", "interval-presets");
-  presets.append(el("span", "", "よく使う間隔"));
-  for (const [minutes, text] of [[15, "15 分"], [60, "1 時間"], [360, "6 時間"], [1440, "1 日"], [10080, "7 日"]]) {
-    const preset = button(text, "intervalPreset", monitor.id, "preset-button"); preset.dataset.minutes = minutes; presets.append(preset);
+  const tabs = el("div", "detail-tabs");
+  tabs.setAttribute("role", "tablist");
+  const names = [["history", "変更"], ["content", "現在の内容"], ...(monitor.trashedAt ? [] : [["settings", "設定"]])];
+  if (!names.some(([name]) => name === open.tab)) open.tab = "history";
+  for (const [name, label] of names) {
+    const tab = button(label, "tab", monitor.id, "detail-tab" + (open.tab === name ? " active" : ""));
+    tab.dataset.tab = name; tab.setAttribute("role", "tab"); tab.setAttribute("aria-selected", String(open.tab === name));
+    tabs.append(tab);
   }
-  schedule.append(presets); form.append(schedule);
+  root.append(actions, tabs, { history: renderHistory, content: renderContent, settings: renderMonitorSettings }[open.tab](monitor));
+  return root;
+}
 
-  const notificationSection = el("section", "edit-section");
-  notificationSection.append(el("h4", "", "変更通知"));
-  const notificationLabel = el("label", "notification-toggle");
-  const notificationInput = el("input"); notificationInput.type = "checkbox";
-  notificationInput.name = "notificationsEnabled"; notificationInput.checked = monitor.notificationsEnabled !== false;
-  notificationLabel.append(notificationInput, el("span", "", "この監視で変更が見つかったら通知する"));
-  notificationSection.append(notificationLabel, el("p", "section-hint", "OFFでも変更履歴と未読表示は記録されます。"));
-  form.append(notificationSection);
+function renderTemplate(template) {
+  const root = el("div", "detail");
+  const linked = template ? linkedMonitors(template.id) : [];
+  root.append(detailHead(template ? template.name : "新しいテンプレート", null, template ? `${linked.length} 件の監視で使用中` : "登録時に選ぶと、ここの設定がまとめて使われます。"));
+  const form = el("form", "edit-form");
+  form.dataset.form = "template";
+  if (template) {
+    form.dataset.id = template.id;
+    const actions = el("div", "detail-actions");
+    actions.append(button("ページから要素を選び直す", "openTemplatePicker", template.id), button("削除", "deleteTemplate", template.id, "secondary danger"));
+    root.append(actions);
+  } else form.style.marginTop = "18px";
+  form.append(
+    field("テンプレート名", textInput("name", template?.name || "", { required: true, maxLength: 80 })),
+    field("対象サイト", textInput("host", template?.host || "", { placeholder: "example.com", spellcheck: false }), "任意。一致するサイトを登録するとき、最初から選ばれた状態になります。"),
+    settingsFields(template || {}, tags, { onError }), formFooter()
+  );
+  root.append(form);
+  if (linked.length) {
+    const usage = el("ul", "usage-list");
+    for (const monitor of linked) {
+      const item = el("li");
+      item.append(button(monitor.title, "openMonitor", monitor.id, "text-button"));
+      usage.append(item);
+    }
+    root.append(el("h3", "subhead", "使用中の監視"), usage);
+  }
+  return root;
+}
 
-  const footer = el("div", "edit-footer");
-  const save = button("変更を保存", "save", monitor.id, "primary");
-  save.type = "submit";
-  footer.append(save, button("この監視を複製", "duplicate", monitor.id, "secondary"), button("複数URLに複製", "bulkDuplicate", monitor.id, "secondary"), button("ごみ箱へ移動", "delete", monitor.id, "small-button danger"));
-  form.append(footer);
-  settingsPanel.append(form);
-  detail.append(settingsPanel);
+function renderDetail(force = false) {
+  const item = open?.kind === "monitor" ? monitors.find(monitor => monitor.id === open.id) : open?.id ? templates.find(template => template.id === open.id) : null;
+  if (open?.id && !item) { open = null; detailDirty = false; }
+  document.body.classList.toggle("detail-open", Boolean(open));
+  // A background check must not wipe out edits in progress.
+  if (detailDirty && !force) return;
+  const signature = JSON.stringify([open, item, tags, templates, open?.kind === "template" && open.id ? linkedMonitors(open.id).map(monitor => [monitor.id, monitor.title]) : 0]);
+  if (!force && signature === detailSignature) return;
+  const same = detailPane.dataset.key === `${open?.id}/${open?.tab}`;
+  const scroll = same ? detailPane.scrollTop : 0;
+  detailSignature = signature;
+  detailDirty = false;
+  detailPane.dataset.key = `${open?.id}/${open?.tab}`;
+  if (open) detailPane.replaceChildren(open.kind === "monitor" ? renderMonitor(item) : renderTemplate(item));
+  else {
+    const empty = el("div", "empty");
+    empty.append(el("strong", "", view === "templates" ? "テンプレートを選んでください" : "監視を選んでください"),
+      el("p", "", view === "templates" ? "設定を直すと、使用中のすべての監視に反映されます。" : "変更箇所、現在の内容、設定をここに表示します。"));
+    detailPane.replaceChildren(empty);
+  }
+  detailPane.scrollTop = scroll;
+}
 
-  tabBar.addEventListener("click", event => {
-    const tab = event.target.closest(".detail-tab");
-    if (!tab) return;
-    const selected = tab.dataset.tab;
-    for (const btn of tabBar.querySelectorAll(".detail-tab")) btn.classList.toggle("active", btn === tab);
-    historyPanel.hidden = selected !== "history";
-    settingsPanel.hidden = selected !== "settings";
-  });
+function canLeave() {
+  if (!detailDirty) return true;
+  if (!confirm("保存していない変更があります。破棄しますか？")) return false;
+  detailDirty = false;
+  return true;
+}
 
-  return detail;
+async function openMonitor(id, tab = "history") {
+  const monitor = monitors.find(item => item.id === id);
+  if (!monitor || !canLeave()) return;
+  if (open?.id !== id) freshEntries = new Set();
+  open = { kind: "monitor", id, tab };
+  if (isUnread(monitor) && !monitor.trashedAt) {
+    freshEntries = new Set(monitor.history.filter(entry => !entry.read).map(entry => entry.id));
+    if (view === "unread") recentlyRead.add(id);
+    renderDetail(true);
+    await send("markRead", { id });
+    await refresh();
+  } else { renderDetail(true); renderList(); }
+}
+
+function openTemplate(id = null) {
+  if (!canLeave()) return;
+  if (view !== "templates") navigate("templates");
+  open = { kind: "template", id };
+  renderDetail(true);
+  renderList();
+}
+
+function verificationActions(url, host) {
+  const actions = el("div", "row-actions");
+  const openPage = button("認証ページを開く", "openVerification"); openPage.dataset.url = url;
+  const resume = button("認証後に再開", "resumeVerification", null, "primary"); resume.dataset.host = host;
+  actions.append(openPage, resume);
+  return actions;
 }
 
 function renderHostOptions() {
@@ -329,10 +371,11 @@ function renderNavigation() {
     unread: unreadCount,
     verification: verificationCount,
     error: errorCount,
-    trash: monitors.length - active.length
+    trash: monitors.length - active.length,
+    templates: templates.length
   };
   document.querySelector("#nav-verification").hidden = verificationCount === 0 && view !== "verification";
-  for (const name of ["all", "unread", "verification", "error", "trash"]) {
+  for (const name of ["all", "unread", "verification", "error", "trash", "templates"]) {
     const countNode = document.querySelector("#count-" + name);
     if (countNode) countNode.textContent = counts[name] || "";
     const navNode = document.querySelector('[data-view="' + name + '"]');
@@ -345,15 +388,17 @@ function renderNavigation() {
     const label = el("span", "nav-label");
     label.append(el("span", "tag-dot"), document.createTextNode(tag.name));
     item.append(label, el("span", "nav-count", active.filter(m => m.tagIds?.includes(tag.id)).length || ""));
-    row.append(item, button("⋯", "tagMenu", tag.id, "tag-menu-button")); nav.append(row);
+    row.append(item, button("⋯", "tagMenu", tag.id, "icon-button")); nav.append(row);
   }
   const title = view === "tag" ? tags.find(t => t.id === selectedTag)?.name || "タグ" :
-    ({ all: "すべて", unread: "未読", verification: "認証待ち", error: "エラー", trash: "ごみ箱" })[view] || "すべて";
+    ({ all: "すべて", unread: "未読", verification: "認証待ち", error: "エラー", trash: "ごみ箱", templates: "テンプレート" })[view] || "すべて";
   document.querySelector("#view-title").textContent = title;
 
   const summaryParts = [];
-  if (view === "trash") {
-    summaryParts.push(`ごみ箱 ${counts.trash} 件`);
+  if (view === "templates") {
+    summaryParts.push(`${templates.length} 件`);
+  } else if (view === "trash") {
+    summaryParts.push(`${counts.trash} 件`);
   } else {
     summaryParts.push(`稼働中 ${runningCount}`);
     if (pausedCount) summaryParts.push(`停止 ${pausedCount}`);
@@ -363,10 +408,12 @@ function renderNavigation() {
   }
   document.querySelector("#view-summary").textContent = summaryParts.join(" · ");
 
-  const batch = document.querySelector("#batch-check");
+  const batch = $("#batch-check");
   batch.hidden = !["all", "error"].includes(view);
-  batch.textContent = view === "error" ? "エラーのみ確認" : "全て確認";
-  document.querySelector("#add-panel").hidden = view === "trash";
+  batch.textContent = view === "error" ? "エラーを再確認" : "すべて確認";
+  $("#add-monitor").hidden = view === "trash" || view === "templates";
+  $("#add-template").hidden = view !== "templates";
+  $("#filters").hidden = $("#list-tools").hidden = view === "templates";
   renderHostOptions();
 }
 
@@ -395,173 +442,198 @@ function syncSelectionUI() {
 }
 
 function renderVerificationBanner() {
-  const banner = document.querySelector("#verification-banner");
+  const banner = $("#verification-banner");
   const groups = verificationGroups(monitors);
   banner.replaceChildren();
-  banner.hidden = !groups.length;
+  banner.hidden = !groups.length || view === "templates";
   for (const group of groups) {
     const item = el("div", "verification-item");
-    const copy = el("div", "verification-copy");
-    copy.append(
-      el("strong", "", `${group.host} で人間確認が必要です`),
-      el("p", "", `${group.count} 件の監視を一時停止しています。認証ページを開いて確認を完了したあと、再開してください。`)
-    );
-    const actions = el("div", "verification-actions");
-    const open = el("button", "secondary", "認証ページを開く ↗");
-    open.type = "button";
-    open.dataset.action = "openVerification";
-    open.dataset.url = group.url;
-    const resume = el("button", "primary", "認証後に再開");
-    resume.type = "button";
-    resume.dataset.action = "resumeVerification";
-    resume.dataset.host = group.host;
-    actions.append(open, resume);
-    item.append(copy, actions);
+    item.append(el("strong", "", `${group.host} で人間確認が必要です（${group.count} 件を停止中）`), verificationActions(group.url, group.host));
     banner.append(item);
   }
+}
+
+function emptyList(title, text) {
+  const empty = el("div", "empty");
+  empty.append(el("strong", "", title), el("p", "", text));
+  list.append(empty);
+}
+
+function renderTemplateList() {
+  visibleMonitors = [];
+  if (!templates.length) emptyList("テンプレートはまだありません", "監視する要素や確認間隔をまとめておくと、登録時に選ぶだけで済みます。");
+  for (const template of [...templates].sort((a, b) => a.name.localeCompare(b.name, "ja"))) {
+    const card = el("article", "monitor-card" + (open?.id === template.id ? " current" : ""));
+    card.dataset.template = template.id;
+    const copy = el("div"), title = el("div", "card-title");
+    title.append(button(template.name, "openTemplate", template.id, ""));
+    copy.append(title, el("div", "card-meta", template.host || "すべてのサイト"), el("div", "excerpt", describeSettings(template, tags)));
+    card.append(el("span"), copy, el("div", "card-side", `${linkedMonitors(template.id).length} 件`));
+    list.append(card);
+  }
+}
+
+function renderMonitorList() {
+  visibleMonitors = visibleMonitorsForView(monitors, {
+    view, selectedTag, query: search.value, recentlyRead, sort: sort.value,
+    hostFilter: hostFilter.hidden ? "" : hostFilter.value,
+    statusFilter: statusFilter.hidden ? "all" : statusFilter.value
+  });
+  const unreadCount = visibleMonitors.filter(monitor => !monitor.trashedAt && isUnread(monitor)).length;
+  $("#mark-all-read").hidden = view === "trash" || !unreadCount;
+  $("#open-all-links").disabled = !visibleMonitors.length;
+  $("#visible-count").textContent = visibleMonitors.length + " 件";
+  if (!visibleMonitors.length) {
+    const filtered = Boolean(search.value.trim() || (!hostFilter.hidden && hostFilter.value) || (!statusFilter.hidden && statusFilter.value !== "all"));
+    if (filtered) emptyList("条件に一致する監視はありません", "検索語や絞り込みを変えてください。");
+    else if (view === "all" || view === "tag") emptyList("監視はまだありません", "「監視を追加」か、見たいページで拡張機能のアイコンを押して登録します。");
+    else emptyList("ここに表示する監視はありません", view === "unread" ? "変更が見つかるとここに並びます。" : "");
+  }
+  for (const monitor of visibleMonitors) {
+    const unread = (monitor.history || []).filter(entry => !entry.read).length;
+    const card = el("article", "monitor-card" + (unread ? " has-unread" : "") + (open?.id === monitor.id ? " current" : "") + (view === "unread" && !unread ? " recently-read" : ""));
+    card.dataset.monitor = monitor.id;
+    const checkbox = el("input", "monitor-select");
+    checkbox.type = "checkbox"; checkbox.dataset.id = monitor.id;
+    checkbox.setAttribute("aria-label", monitor.title + " を選択");
+    const [tone, label] = statusOf(monitor);
+    const dot = el("span", "dot " + tone); dot.title = label; dot.setAttribute("role", "img"); dot.setAttribute("aria-label", label);
+    const copy = el("div"), title = el("div", "card-title");
+    title.append(dot, button(monitor.title, "openMonitor", monitor.id, ""));
+    const template = templates.find(item => item.id === monitor.templateId);
+    const tagNames = tags.filter(tag => monitor.tagIds?.includes(tag.id)).map(tag => tag.name);
+    const meta = [siteHost(monitor.url), ...(template ? [template.name] : []), ...tagNames, ...(monitor.notificationsEnabled === false ? ["通知OFF"] : [])];
+    const summary = latestSummary(monitor).slice(0, 260);
+    const excerpt = el("div", "excerpt" + (isVerification(monitor) ? " is-verification" : monitor.status === "error" ? " is-error" : ""), summary);
+    copy.append(title, el("div", "card-meta", meta.join(" · ")), excerpt);
+    const side = el("div", "card-side");
+    const time = el("span", "", shortDateText(monitor.lastCheckAt));
+    time.title = `最終確認: ${dateText(monitor.lastCheckAt)} / ${nextCheckHint(monitor)} / ${intervalLabel(monitor.intervalMinutes)}ごと`;
+    side.append(time);
+    if (unread) side.append(el("span", "unread-pill", String(unread)));
+    const link = el("a", "text-button", "開く");
+    link.href = monitor.url; link.target = "_blank"; link.rel = "noopener noreferrer"; link.dataset.monitorId = monitor.id;
+    link.title = "ページを開く"; link.setAttribute("aria-label", monitor.title + " のページを開く");
+    side.append(link);
+    card.append(checkbox, copy, side);
+    list.append(card);
+  }
+}
+
+function renderList() {
+  const scroll = list.scrollTop;
+  list.replaceChildren();
+  if (view === "templates") renderTemplateList(); else renderMonitorList();
+  list.scrollTop = scroll;
+  syncSelectionUI();
 }
 
 function render() {
   renderNavigation();
   renderVerificationBanner();
-  const visible = visibleMonitorsForView(monitors, {
-    view,
-    selectedTag,
-    query: search.value,
-    recentlyRead,
-    sort: sort.value,
-    hostFilter: hostFilter.hidden ? "" : hostFilter.value,
-    statusFilter: statusFilter.hidden ? "all" : statusFilter.value
-  });
-  visibleMonitors = visible;
-  const visibleUnreadCount = visible.filter(m => !m.trashedAt && m.history?.some(h => !h.read)).length;
-  const markAllReadBtn = document.querySelector("#mark-all-read");
-  markAllReadBtn.hidden = view === "trash" || visibleUnreadCount === 0;
-  markAllReadBtn.textContent = visibleUnreadCount ? `すべて既読 (${visibleUnreadCount})` : "すべて既読";
-
-  document.querySelector("#open-all-links").disabled = !visible.length;
-  document.querySelector("#visible-count").textContent = visible.length + " 件";
-  list.replaceChildren();
-  if (!visible.length) {
-    const empty = el("div", "empty");
-    const hasFilter = Boolean(search.value.trim() || (!hostFilter.hidden && hostFilter.value) || (!statusFilter.hidden && statusFilter.value !== "all"));
-    empty.append(
-      el("strong", "", hasFilter ? "条件に一致する監視はありません" : "ここに表示する監視はありません"),
-      el("p", "", hasFilter ? "検索ワードや絞り込み条件を見直してください。" : view === "unread" ? "未読の変更はありません。" : "上の「＋ URL から監視を追加」または拡張アイコンから追加できます。")
-    );
-    list.append(empty);
-    syncSelectionUI();
-    return;
-  }
-  for (const monitor of visible) {
-    const unread = (monitor.history || []).filter(h => !h.read).length;
-    const historyCount = (monitor.history || []).length;
-    const faded = view === "unread" && recentlyRead.has(monitor.id) && !unread;
-    const isVerification = monitor.pausedReason === "verification" || monitor.status === "verification";
-    const card = el("article", "monitor-card" + (unread ? " has-unread" : "") + (faded ? " recently-read" : "") + (isVerification ? " is-verification" : ""));
-    const main = el("div", "monitor-main"), left = el("div", "monitor-info");
-    const infoRow = el("div", "monitor-info-row");
-    const checkbox = el("input", "monitor-select");
-    checkbox.type = "checkbox"; checkbox.dataset.id = monitor.id;
-    checkbox.checked = selectedIds.has(monitor.id);
-    checkbox.setAttribute("aria-label", (monitor.title || monitor.url) + " を選択");
-    infoRow.append(checkbox);
-    const link = el("a", "title-link", monitor.title || new URL(monitor.url).hostname);
-    link.href = monitor.url; link.target = "_blank"; link.rel = "noopener noreferrer"; link.dataset.monitorId = monitor.id;
-    infoRow.append(link); left.append(infoRow);
-    const tagNames = tags.filter(t => monitor.tagIds?.includes(t.id)).map(t => t.name);
-    left.append(el("div", "meta", new URL(monitor.url).hostname + (monitor.selector ? " · 部分" : " · 全体") + (tagNames.length ? " · " + tagNames.join(", ") : "") + (monitor.notificationsEnabled === false ? " · 通知OFF" : "")));
-
-    const summary = monitor.status === "error" || isVerification ? monitor.error : monitor.text === null ? "初回の確認待ち" : monitor.text || "（空のテキスト）";
-    const excerptClass = "excerpt" + (isVerification ? " is-verification" : monitor.status === "error" ? " is-error" : "");
-    const excerpt = el("div", excerptClass, String(summary || "").slice(0, 260));
-    excerpt.title = String(summary || "").slice(0, 1000);
-
-    const changes = el("button", "change-count " + (unread ? "has-changes" : historyCount ? "has-history" : "no-change"), unread ? unread + " 件" : historyCount ? historyCount + " 件" : "—");
-    changes.type = "button";
-    changes.dataset.action = "history";
-    changes.dataset.id = monitor.id;
-    changes.title = unread ? "未読の変更履歴を表示" : historyCount ? "変更履歴と現在の内容を表示" : "現在の取得内容を表示";
-
-    const checked = el("div", "checked", shortDateText(monitor.lastCheckAt));
-    checked.title = `最終確認: ${dateText(monitor.lastCheckAt)} / ${nextCheckHint(monitor)}`;
-
-    const interval = el("div", "interval", intervalLabel(monitor.intervalMinutes));
-    const actions = el("div", "monitor-actions");
-    if (view === "trash") {
-      actions.append(el("span", "status paused", "ごみ箱"), button("復元", "restore", monitor.id, "row-button"), button("完全削除", "deletePermanently", monitor.id, "row-button danger"));
-    } else {
-      const statusClass = isVerification ? "verification" : !monitor.enabled ? "paused" : monitor.status;
-      const statusLabel = isVerification ? "認証待ち" : !monitor.enabled ? "停止中" : monitor.status === "error" ? "エラー" : monitor.status === "new" ? "初回待ち" : "稼働中";
-      actions.append(el("span", "status " + statusClass, statusLabel));
-      actions.append(button("確認", "check", monitor.id, "row-button"), button(monitor.enabled ? "停止" : "再開", "toggle", monitor.id, "row-button"), button("複製", "duplicate", monitor.id, "row-button"), button("編集", "edit", monitor.id, "row-button"));
-    }
-    main.append(left, excerpt, changes, checked, interval, actions); card.append(main); list.append(card);
-  }
-  syncSelectionUI();
-}
-
-async function openEditor(id, tab = "settings") {
-  let monitor = monitors.find(item => item.id === id);
-  if (!monitor) return;
-  if (monitor.history?.some(entry => !entry.read)) {
-    await send("markRead", { id });
-    await refresh();
-    monitor = monitors.find(item => item.id === id);
-    if (!monitor) return;
-  }
-  if (editDialog.open) editDialog.close();
-  editDialog.replaceChildren(renderDetail(monitor, tab));
-  editDialog.showModal();
+  renderList();
+  renderDetail();
 }
 
 async function refresh() {
-  [monitors, tags] = await Promise.all([send("list"), send("listTags")]);
-  for (const id of recentlyRead) if (monitors.find(m => m.id === id)?.history?.some(h => !h.read)) recentlyRead.delete(id);
-  render(); refreshBatchProgress().catch(() => {});
+  [monitors, tags, templates] = await Promise.all([send("list"), send("listTags"), send("listTemplates")]);
+  for (const id of recentlyRead) if (isUnread(monitors.find(monitor => monitor.id === id) || {})) recentlyRead.delete(id);
+  render();
+  refreshBatchProgress().catch(() => {});
 }
 
 function scheduleRefresh() {
   clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(() => {
-    if (document.activeElement?.closest(".edit-form")) { pendingRefresh = true; return; }
-    refresh().catch(error => showToast(error.message, true));
-  }, 120);
+  refreshTimer = setTimeout(() => refresh().catch(onError), 120);
 }
 
-document.querySelector("#add-form").addEventListener("submit", async event => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const message = document.querySelector("#form-message");
-  const data = Object.fromEntries(new FormData(form));
-  try {
-    data.url = cleanUrl(data.url);
-    await send("create", { monitor: data });
-    form.reset(); message.textContent = "追加しました。"; showToast("監視を追加しました"); await refresh();
-  } catch (error) { message.textContent = error.message; }
-});
-
-editDialog.addEventListener("keydown", event => {
-  if (event.key === "Enter" && event.target.matches(".tag-create-input")) {
+// --- Add dialog ---
+function openAddDialog() {
+  const form = el("form");
+  const head = el("div", "dialog-head"), title = el("h2", "", "監視を追加"); title.id = "add-title";
+  const close = button("✕", null, null, "icon-button"); close.setAttribute("aria-label", "閉じる");
+  head.append(title, close);
+  const url = textInput("url", "", { type: "url", required: true, autofocus: true, spellcheck: false, placeholder: "https://example.com/page-10" });
+  const select = el("select");
+  const summary = el("p", "hint");
+  const settings = settingsFields({}, tags, { onError });
+  const errorNote = el("p", "error-note"); errorNote.setAttribute("role", "alert");
+  const actions = el("div", "dialog-actions"), submit = button("追加", null, null, "primary"), cancel = button("キャンセル");
+  submit.type = "submit";
+  actions.append(cancel, submit);
+  const name = textInput("title", "", { maxLength: 120, placeholder: "空欄なら最初の確認時にページ名を設定" });
+  form.append(head, field("URL", urlStepper(url)), field("名前", name), field("テンプレート", select), summary, settings, errorNote, actions);
+  let touched = false;
+  const sync = () => {
+    const template = templates.find(item => item.id === select.value);
+    settings.hidden = Boolean(template);
+    settings.disabled = Boolean(template);
+    summary.hidden = !template;
+    summary.textContent = template ? describeSettings(template, tags) : "";
+  };
+  const suggest = () => {
+    const host = siteHost(url.value);
+    templateOptions(select, templates, host, touched ? select.value : templates.find(item => host && item.host === host)?.id, "使わない");
+    sync();
+  };
+  url.addEventListener("input", suggest);
+  select.addEventListener("change", () => { touched = true; sync(); });
+  close.addEventListener("click", () => addDialog.close());
+  cancel.addEventListener("click", () => addDialog.close());
+  form.addEventListener("submit", async event => {
     event.preventDefault();
-    event.target.closest(".tag-create").querySelector("button").click();
-  }
+    submit.disabled = true;
+    try {
+      const values = select.value ? { templateId: select.value } : readSettings(settings);
+      const created = await send("create", { monitor: { url: cleanUrl(url.value.trim()), title: name.value.trim(), autoTitle: !name.value.trim(), ...values } });
+      addDialog.close();
+      await refresh();
+      await openMonitor(created.id);
+      showToast("監視を追加しました");
+    } catch (error) { errorNote.textContent = error.message; submit.disabled = false; }
+  });
+  suggest();
+  addDialog.replaceChildren(form);
+  addDialog.showModal();
+}
+$("#add-monitor").addEventListener("click", openAddDialog);
+$("#add-template").addEventListener("click", () => openTemplate());
+
+// --- Detail events ---
+for (const type of ["input", "change"]) detailPane.addEventListener(type, event => {
+  if (event.target.closest(".edit-form") && event.target.name !== "templateChoice") detailDirty = true;
 });
 
-editDialog.addEventListener("submit", async event => {
-  if (!event.target.matches(".edit-form")) return;
+detailPane.addEventListener("submit", async event => {
   event.preventDefault();
+  const form = event.target;
+  const { id } = form.dataset;
   try {
-    const patch = Object.fromEntries(new FormData(event.target));
-    patch.tagIds = [...event.target.querySelectorAll('input[name="tagIds"]:checked')].map(input => input.value);
-    patch.notificationsEnabled = event.target.elements.notificationsEnabled.checked;
-    patch.intervalMinutes = intervalFromParts(patch.intervalValue, patch.intervalUnit);
-    delete patch.intervalValue; delete patch.intervalUnit;
-    patch.url = cleanUrl(patch.url);
-    await send("update", { id: event.target.dataset.id, patch });
-    editDialog.close();
-    await refresh(); showToast("設定を保存しました");
-  } catch (error) { showToast(error.message, true); }
+    if (form.dataset.form === "template") {
+      const values = { name: form.elements.name.value, host: form.elements.host.value, ...readSettings(form) };
+      if (!id) {
+        const template = await send("createTemplate", { template: values });
+        detailDirty = false;
+        open = { kind: "template", id: template.id };
+        await refresh();
+        showToast("テンプレートを作成しました");
+        return;
+      }
+      const count = linkedMonitors(id).length;
+      if (count && !confirm(`使用中の ${count} 件の監視に反映します。\n監視する要素を変えた場合は、次の確認が新しい比較の基準になります。`)) return;
+      const result = await send("updateTemplate", { id, patch: values });
+      detailDirty = false;
+      await refresh();
+      showToast(result.affected ? `保存し、${result.affected} 件の監視に反映しました` : "保存しました");
+      return;
+    }
+    const monitor = monitors.find(item => item.id === id);
+    const patch = { title: form.elements.title.value, url: cleanUrl(form.elements.url.value.trim()), ...(monitor.templateId ? {} : readSettings(form)) };
+    await send("update", { id, patch });
+    detailDirty = false;
+    await refresh();
+    showToast("保存しました");
+  } catch (error) { onError(error); }
 });
 
 document.addEventListener("click", async event => {
@@ -572,14 +644,19 @@ document.addEventListener("click", async event => {
     if (monitor?.history?.some(entry => !entry.read)) {
       if (view === "unread") {
         recentlyRead.add(id);
-        link.closest(".monitor-card")?.classList.add("recently-read");
       }
       send("markRead", { id }).then(refresh).catch(error => showToast(error.message, true));
     }
     return;
   }
   const target = event.target.closest("button[data-action]");
-  if (!target) return;
+  if (!target) {
+    const card = event.target.closest(".monitor-card");
+    if (!card || event.target.closest("input,a,button")) return;
+    if (card.dataset.template) openTemplate(card.dataset.template);
+    else await openMonitor(card.dataset.monitor).catch(onError);
+    return;
+  }
   const { action, id } = target.dataset;
   if (action === "openVerification") {
     chrome.tabs.create({ url: target.dataset.url, active: true }).catch(error => showToast(error.message, true));
@@ -590,30 +667,37 @@ document.addEventListener("click", async event => {
     target.disabled = true;
     try {
       const result = await send("resumeVerification", { host });
-      if (editDialog.open) editDialog.close();
       await refresh();
       showToast(`${host} の監視 ${result.resumed} 件を再開しました（約 1 分以内に確認します）`);
     } catch (error) { showToast(error.message, true); await refresh(); }
     return;
   }
   if (action === "viewTag") { navigate("tag", id); return; }
-  if (action === "createTagInEditor") {
-    const form = target.closest(".edit-form");
-    const input = form.querySelector(".tag-create-input");
-    const name = input.value.trim();
-    if (!name) { input.focus(); return; }
+  if (action === "closeDetail") {
+    if (!canLeave()) return;
+    open = null; renderDetail(true); renderList(); return;
+  }
+  if (action === "openTemplate") { openTemplate(id); return; }
+  if (action === "openTemplatePicker" || action === "deleteTemplate") {
+    const template = templates.find(item => item.id === id);
+    if (!template) return;
+    const count = linkedMonitors(id).length;
     try {
-      const tag = await send("createTag", { name });
-      tags.push(tag);
-      const label = el("label", "tag-choice");
-      const checkbox = el("input"); checkbox.type = "checkbox"; checkbox.name = "tagIds";
-      checkbox.value = tag.id; checkbox.checked = true;
-      label.append(checkbox, el("span", "", tag.name));
-      form.querySelector(".tag-choices").append(label);
-      input.value = "";
-      renderNavigation();
-      showToast("タグを作成しました。変更を保存すると監視に付きます");
-    } catch (error) { showToast(error.message, true); }
+      if (action === "deleteTemplate") {
+        const note = count ? `\n使用中の ${count} 件は、今の設定のまま連動だけ解除されます。` : "";
+        if (!confirm(`テンプレート「${template.name}」を削除しますか？${note}`)) return;
+        await send("deleteTemplate", { id });
+        open = null; detailDirty = false;
+        await refresh();
+        showToast("テンプレートを削除しました");
+        return;
+      }
+      if (detailDirty) { showToast("先に変更を保存してください", true); return; }
+      let url;
+      if (!count && !(url = prompt("要素を選ぶページの URL", template.host ? `https://${template.host}/` : "https://"))) return;
+      showToast("ページを開いています…");
+      await send("openTemplatePicker", { id, url });
+    } catch (error) { onError(error); }
     return;
   }
   if (action === "tagMenu") {
@@ -629,45 +713,54 @@ document.addEventListener("click", async event => {
   const monitor = monitors.find(item => item.id === id);
   if (!monitor) return;
   try {
-    if (action === "intervalPreset") {
-      const { value, unit } = intervalParts(Number(target.dataset.minutes));
-      const form = target.closest(".edit-form");
-      form.elements.intervalValue.value = value;
-      form.elements.intervalUnit.value = unit;
-      for (const preset of form.querySelectorAll('[data-action="intervalPreset"]')) preset.classList.toggle("selected", preset === target);
-      return;
-    }
     if (action === "copyText") {
       await navigator.clipboard.writeText(monitor.text || "");
       showToast("取得テキストをコピーしました");
       return;
     }
-    if (action === "history") {
-      await openEditor(id, "history");
-    } else if (action === "edit") {
-      await openEditor(id, "settings");
-    } else if (action === "closeEdit") {
-      editDialog.close();
+    if (action === "openMonitor") {
+      if (view === "templates") { if (!canLeave()) return; navigate("all"); }
+      await openMonitor(id);
+    } else if (action === "tab") {
+      if (open.tab !== target.dataset.tab && canLeave()) { open.tab = target.dataset.tab; renderDetail(true); }
+    } else if (action === "showChanges") {
+      target.disabled = true;
+      try { await send("showChanges", { id, entryId: target.dataset.entry }); } finally { target.disabled = false; }
+    } else if (action === "applyTemplate" || action === "unlinkTemplate" || action === "saveAsTemplate") {
+      if (detailDirty) { showToast("先に変更を保存してください", true); return; }
+      if (action === "unlinkTemplate") {
+        await send("update", { id, patch: { templateId: null } });
+        await refresh(); showToast("連動を解除しました");
+      } else if (action === "applyTemplate") {
+        const templateId = target.closest("form").elements.templateChoice.value;
+        if (!templateId) { showToast("テンプレートを選択してください", true); return; }
+        await send("update", { id, patch: { templateId } });
+        await refresh(); showToast("テンプレートを適用しました");
+      } else {
+        const name = prompt("テンプレート名", siteHost(monitor.url));
+        if (!name?.trim()) return;
+        const { selector, ignoreSelectors, intervalMinutes, tagIds, notificationsEnabled } = monitor;
+        await send("createTemplate", { linkId: id, template: { name, host: siteHost(monitor.url), selector, ignoreSelectors, intervalMinutes, tagIds, notificationsEnabled } });
+        await refresh(); showToast("テンプレートを作成し、この監視に適用しました");
+      }
     } else if (action === "toggle") {
       await send("update", { id, patch: { enabled: !monitor.enabled } }); await refresh();
     } else if (action === "check") {
-      target.disabled = true; target.textContent = "…";
-      const checked = await send("check", { id }); await refresh();
+      target.disabled = true; target.textContent = "確認中…";
+      const checked = await send("check", { id }).finally(() => { target.disabled = false; target.textContent = "今すぐ確認"; }); await refresh();
       const isIssue = checked.status === "error" || checked.status === "verification";
       showToast(isIssue ? checked.error : "確認が完了しました", isIssue);
     } else if (action === "openPicker") {
-      target.disabled = true; target.textContent = "ページを開いています…";
+      if (detailDirty) { showToast("先に変更を保存してください", true); return; }
+      showToast("ページを開いています…");
       await send("openPicker", { id });
-      editDialog.close();
-      showToast("開いたページで要素を選び直してください");
     } else if (action === "duplicate") {
+      if (!canLeave()) return;
       const copy = await send("duplicate", { id });
-      if (editDialog.open) editDialog.close();
       await refresh();
-      await openEditor(copy.id, "settings");
+      await openMonitor(copy.id, "settings");
       showToast("監視を複製しました");
     } else if (action === "bulkDuplicate") {
-      if (editDialog.open) editDialog.close();
       bulkDialog.dataset.id = id;
       document.querySelector("#bulk-source").textContent = `元の監視: ${monitor.title}`;
       bulkUrls.value = "";
@@ -676,9 +769,9 @@ document.addEventListener("click", async event => {
       bulkUrls.focus();
     } else if (action === "delete") {
       if (!confirm("「" + monitor.title + "」をごみ箱へ移動しますか？")) return;
-      await send("delete", { id }); if (editDialog.open) editDialog.close(); await refresh();
+      await send("delete", { id }); open = null; detailDirty = false; await refresh();
     } else if (action === "restore") {
-      await send("restore", { id }); await refresh();
+      await send("restore", { id }); open = null; await refresh(); showToast("復元しました");
     } else if (action === "deletePermanently") {
       if (!confirm("「" + monitor.title + "」を完全に削除しますか？元に戻せません。")) return;
       await send("deletePermanently", { id }); await refresh();
@@ -731,7 +824,7 @@ document.querySelector("#bulk-edit-open").addEventListener("click", () => {
     const checkbox = el("input"); checkbox.type = "checkbox"; checkbox.value = tag.id;
     label.append(checkbox, el("span", "", tag.name)); choices.append(label);
   }
-  if (!tags.length) choices.append(el("p", "section-hint", "タグがありません。サイドバーから作成してください。"));
+  if (!tags.length) choices.append(el("p", "hint", "タグがありません。サイドバーから作成してください。"));
   updateBulkEditControls();
   bulkEditDialog.showModal();
 });
@@ -766,12 +859,15 @@ document.querySelector("#bulk-edit-form").addEventListener("submit", async event
     bulkEditDialog.close();
     selectedIds.clear();
     await refresh();
-    showToast(result.updated + " 件の監視を更新しました");
+    showToast(result.updated + " 件を更新しました" + (result.skipped ? ` · ${result.skipped} 件はテンプレート連動中のため対象外です` : ""));
   } catch (error) { errorNote.textContent = error.message; updateBulkEditControls(); }
 });
 
 function navigate(next, tagId = null) {
+  if (!canLeave()) return;
   selectedIds.clear();
+  recentlyRead.clear();
+  if ((next === "templates") !== (view === "templates") || (next === "trash") !== (view === "trash")) open = null;
   view = next; selectedTag = tagId;
   const params = new URLSearchParams();
   if (view !== "all") params.set("view", view);
@@ -786,7 +882,7 @@ document.querySelector("#add-tag").addEventListener("click", async () => {
   catch (error) { showToast(error.message, true); }
 });
 window.addEventListener("popstate", () => {
-  selectedIds.clear();
+  selectedIds.clear(); open = null; detailDirty = false;
   const params = new URLSearchParams(location.search);
   view = params.get("view") || "all"; selectedTag = params.get("tag"); render();
 });
@@ -802,7 +898,7 @@ async function refreshBatchProgress() {
     document.querySelector("#batch-check").disabled = false;
     return;
   }
-  const label = job.scope === "error" ? "エラーのみ確認" : job.scope === "selected" ? "選択した監視を確認" : "全て確認";
+  const label = job.scope === "error" ? "エラーを再確認" : job.scope === "selected" ? "選択した監視を確認" : "すべて確認";
   const pct = job.ids.length ? Math.round((job.done / job.ids.length) * 100) : 0;
   node.hidden = false;
   textNode.textContent = `${label} ${job.done}/${job.ids.length}`;
@@ -929,7 +1025,7 @@ list.addEventListener("change", event => {
 });
 sort.addEventListener("change", render);
 document.addEventListener("keydown", event => {
-  if (editDialog.open || bulkDialog.open || bulkEditDialog.open) return;
+  if (addDialog.open || bulkDialog.open || bulkEditDialog.open) return;
   const tag = document.activeElement?.tagName;
   const editing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable;
   if (event.key === "/" && !editing && !event.ctrlKey && !event.metaKey && !event.altKey) {
@@ -942,10 +1038,8 @@ document.addEventListener("keydown", event => {
   }
 });
 chrome.storage.onChanged.addListener((_changes, area) => { if (area === "local") scheduleRefresh(); });
-editDialog.addEventListener("focusout", () => setTimeout(() => {
-  if (pendingRefresh && !document.activeElement?.closest(".edit-form")) { pendingRefresh = false; scheduleRefresh(); }
-}, 0));
-editDialog.addEventListener("close", () => { if (pendingRefresh) { pendingRefresh = false; scheduleRefresh(); } });
-refresh().then(() => {
-  if (location.hash.length > 1) openEditor(decodeURIComponent(location.hash.slice(1)), "settings").catch(error => showToast(error.message, true));
+addEventListener("beforeunload", event => { if (detailDirty) event.preventDefault(); });
+refresh().then(async () => {
+  const id = decodeURIComponent(location.hash.slice(1));
+  if (id) await openMonitor(id);
 }).catch(error => { list.textContent = error.message; });

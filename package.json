@@ -3,6 +3,6 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "check": "node --check background.js && node --check diff.js && node --check highlight.js && node --check dashboard.js && node --check watchlist.js && node --check settings.js && node --check popup.js && node --check picker.js && node --check extract.js"
+    "check": "node --check background.js && node --check diff.js && node --check ui.js && node --check highlight.js && node --check dashboard.js && node --check watchlist.js && node --check settings.js && node --check popup.js && node --check picker.js && node --check extract.js"
   }
 }

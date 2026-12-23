@@ -4,24 +4,29 @@
 <body class="popup">
   <header class="popup-head">
     <span class="mark" aria-hidden="true"></span>
-    <div><strong>Open Web Monitor</strong><small>ページの変更をローカルで監視</small></div>
+    <strong>Open Web Monitor</strong>
+    <button id="dashboard" class="text-button" type="button">監視一覧</button>
+    <button id="open-settings" class="text-button" type="button">設定</button>
   </header>
   <section id="verification-alert" class="verification-alert" role="alert" hidden></section>
   <button id="unread-shortcut" class="unread-shortcut" type="button" hidden></button>
-  <div id="current" class="current">現在のページを確認中…</div>
-  <div class="popup-actions">
-    <button id="whole" class="primary wide">ページ全体を監視</button>
-    <button id="pick" class="secondary wide">ページ内の部分を選択</button>
-  </div>
+  <form id="register">
+    <label class="field"><span class="field-label">テンプレート</span><select id="template"></select></label>
+    <p id="summary" class="settings-summary"></p>
+    <label class="field" id="url-label"><span class="field-label">URL</span></label>
+    <label class="field"><span class="field-label">名前</span><input id="title" maxlength="120"></label>
+    <details id="details"><summary>間隔・タグ・通知</summary><div id="details-body"></div></details>
+    <p id="page-note" class="page-note" role="status"></p>
+    <div class="popup-actions">
+      <button id="submit" class="primary" type="submit">登録</button>
+      <button id="pick" class="secondary" type="button">ページから要素を選ぶ</button>
+    </div>
+    <p id="message" class="message" role="status"></p>
+  </form>
   <section id="existing" class="existing" hidden>
-    <h2>このページの監視 <span id="existing-count"></span></h2>
+    <h2>この URL の監視 <span id="existing-count"></span></h2>
     <div id="existing-list"></div>
   </section>
-  <footer class="popup-footer">
-    <button id="dashboard" class="text-button" type="button">監視一覧を開く ↗</button>
-    <button id="open-settings" class="text-button" type="button">設定 ⚙</button>
-  </footer>
-  <p id="message" class="message" role="status"></p>
   <script type="module" src="popup.js"></script>
 </body>
 </html>

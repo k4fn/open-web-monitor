@@ -34,13 +34,14 @@ async function send(type, payload = {}) {
 
 async function refreshStats() {
   try {
-    const [monitors, tags] = await Promise.all([send("list"), send("listTags")]);
+    const [monitors, tags, templates] = await Promise.all([send("list"), send("listTags"), send("listTemplates")]);
     const active = monitors.filter(m => !m.trashedAt);
     const running = active.filter(m => m.enabled).length;
     const trashed = monitors.length - active.length;
     dataStats.replaceChildren();
     for (const [label, value] of [
       ["監視中", `${running} / ${active.length} 件`],
+      ["テンプレート", `${templates.length} 件`],
       ["タグ", `${tags.length} 件`],
       ["ごみ箱", `${trashed} 件`]
     ]) {
@@ -99,8 +100,8 @@ verificationPause.addEventListener("change", async () => {
 document.querySelector("#reload-extension").addEventListener("click", () => chrome.runtime.reload());
 document.querySelector("#export").addEventListener("click", async () => {
   try {
-    const [monitors, tags] = await Promise.all([send("list"), send("listTags")]);
-    const blob = new Blob([JSON.stringify(makeExportData(monitors, tags), null, 2)], { type: "application/json" });
+    const [monitors, tags, templates] = await Promise.all([send("list"), send("listTags"), send("listTemplates")]);
+    const blob = new Blob([JSON.stringify(makeExportData(monitors, tags, templates), null, 2)], { type: "application/json" });
     const anchor = document.createElement("a"); anchor.href = URL.createObjectURL(blob);
     anchor.download = "open-web-monitor-" + new Date().toISOString().slice(0, 10) + ".json";
     anchor.click(); setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);

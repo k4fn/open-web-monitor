@@ -4,101 +4,81 @@
 <body class="dashboard">
   <div class="shell">
     <aside class="sidebar">
-      <div class="brand"><span class="mark" aria-hidden="true"></span><div><strong>Open Web Monitor</strong><small>ローカルページ監視</small></div></div>
+      <div class="brand"><span class="mark" aria-hidden="true"></span><strong>Open Web Monitor</strong></div>
       <nav aria-label="監視の表示">
         <button class="nav-item active" data-view="all"><span class="nav-label"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="2.4" rx="1"/><rect x="2" y="6.8" width="12" height="2.4" rx="1"/><rect x="2" y="11.1" width="12" height="2.4" rx="1"/></svg>すべて</span><span class="nav-count" id="count-all"></span></button>
         <button class="nav-item" data-view="unread"><span class="nav-label"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="8" r="2.2"/></svg>未読</span><span class="nav-count accent" id="count-unread"></span></button>
         <button class="nav-item" data-view="verification" id="nav-verification" hidden><span class="nav-label"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 14 4.2v3.7c0 3.4-2.5 5.6-6 6.7-3.5-1.1-6-3.3-6-6.7V4.2L8 1.8Z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 5.2v3.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="10.8" r=".9"/></svg>認証待ち</span><span class="nav-count warning" id="count-verification"></span></button>
         <button class="nav-item" data-view="error"><span class="nav-label"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2 14.2 13H1.8L8 2.2Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.2v3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="11" r=".8"/></svg>エラー</span><span class="nav-count danger" id="count-error"></span></button>
         <button class="nav-item" data-view="trash"><span class="nav-label"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.2 4.5V3.2h3.6v1.3M4.5 4.5l.6 8.3h5.8l.6-8.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>ごみ箱</span><span class="nav-count" id="count-trash"></span></button>
+        <button class="nav-item" data-view="templates"><span class="nav-label"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h11v3.2h-11zM2.5 8.3h4.7v5.2H2.5zM9.8 8.3h3.7v5.2H9.8z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>テンプレート</span><span class="nav-count" id="count-templates"></span></button>
       </nav>
-      <div class="tag-head"><strong>タグ別</strong><button id="add-tag" type="button" title="タグを追加">＋</button></div>
+      <div class="tag-head"><strong>タグ</strong><button id="add-tag" class="icon-button" type="button" title="タグを追加" aria-label="タグを追加">＋</button></div>
       <nav id="tag-nav" aria-label="タグ別"></nav>
       <a class="nav-item settings-link" href="settings.html"><span class="nav-label"><svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>設定</span></a>
     </aside>
-    <div class="content-shell">
-      <header class="topbar">
-        <div class="topbar-copy">
-          <h1 id="view-title">すべて</h1>
-          <p id="view-summary" class="topbar-summary"></p>
+    <main class="list-pane">
+      <header class="list-top">
+        <div class="title-row">
+          <div><h1 id="view-title">すべて</h1><p id="view-summary" class="hint"></p></div>
+          <button id="batch-check" class="secondary" type="button">すべて確認</button>
+          <button id="add-monitor" class="primary" type="button">監視を追加</button>
+          <button id="add-template" class="primary" type="button" hidden>新規作成</button>
         </div>
-        <div class="view-actions">
-          <button id="batch-check" class="primary" type="button">全て確認</button>
-          <button id="mark-all-read" class="secondary" type="button" hidden>すべて既読</button>
-          <button id="open-all-links" class="secondary" type="button">すべてのリンクを開く</button>
+        <div class="filters" id="filters">
+          <input id="search" type="search" placeholder="名前・URL・内容を検索（/）" aria-label="監視を検索">
+          <select id="host-filter" aria-label="サイトで絞り込み" hidden></select>
+          <select id="status-filter" aria-label="状態で絞り込み"><option value="all">すべての状態</option><option value="active">稼働中</option><option value="paused">停止中</option><option value="verification">認証待ち</option><option value="error">エラー</option></select>
+          <select id="sort" aria-label="並び順"><option value="activity">更新順</option><option value="unread">未読優先</option><option value="checked">確認順</option><option value="host">サイト順</option><option value="name">名前順</option></select>
+        </div>
+        <div class="list-tools" id="list-tools">
+          <label><input id="select-all" type="checkbox"><span id="visible-count"></span></label>
+          <button id="mark-all-read" class="text-button" type="button" hidden>すべて既読</button>
+          <button id="open-all-links" class="text-button" type="button">すべて開く</button>
         </div>
       </header>
-      <main>
-        <div id="verification-banner" class="verification-banner" role="alert" hidden></div>
-        <div id="batch-progress" class="batch-progress" role="status" aria-live="polite" hidden>
-          <div class="batch-progress-row">
-            <span id="batch-progress-text"></span>
-            <button id="batch-cancel" class="text-button batch-cancel" type="button">中止</button>
-          </div>
-          <div class="batch-progress-track"><div id="batch-progress-fill" class="batch-progress-fill"></div></div>
+      <div id="verification-banner" class="verification-banner" role="alert" hidden></div>
+      <div id="batch-progress" class="batch-progress" role="status" aria-live="polite" hidden>
+        <div class="batch-progress-row"><span id="batch-progress-text"></span><button id="batch-cancel" class="text-button" type="button">中止</button></div>
+        <div class="batch-progress-track"><div id="batch-progress-fill" class="batch-progress-fill"></div></div>
+      </div>
+      <div id="list" class="list"></div>
+      <div id="selection-bar" class="selection-bar" hidden>
+        <strong><span id="selected-count">0</span> 件を選択中</strong>
+        <div id="selection-active-actions" class="selection-actions">
+          <button id="bulk-check-selected" class="text-button" type="button">確認</button>
+          <button id="bulk-read-selected" class="text-button" type="button">既読</button>
+          <button id="bulk-stop-selected" class="text-button" type="button">停止</button>
+          <button id="bulk-resume-selected" class="text-button" type="button">再開</button>
+          <button id="bulk-edit-open" class="text-button" type="button">一括編集</button>
+          <button id="bulk-trash-selected" class="text-button danger" type="button">ごみ箱へ</button>
         </div>
-        <div id="selection-bar" class="selection-bar" hidden>
-          <strong><span id="selected-count">0</span> 件を選択中</strong>
-          <div id="selection-active-actions" class="selection-actions">
-            <button id="bulk-check-selected" class="secondary" type="button">確認</button>
-            <button id="bulk-read-selected" class="secondary" type="button">既読</button>
-            <button id="bulk-stop-selected" class="secondary" type="button">停止</button>
-            <button id="bulk-resume-selected" class="secondary" type="button">再開</button>
-            <button id="bulk-edit-open" class="primary" type="button">一括編集</button>
-            <button id="bulk-trash-selected" class="secondary danger" type="button">ごみ箱へ</button>
-          </div>
-          <div id="selection-trash-actions" class="selection-actions" hidden>
-            <button id="bulk-restore-selected" class="primary" type="button">復元</button>
-            <button id="bulk-delete-selected" class="secondary danger" type="button">完全削除</button>
-          </div>
-          <button id="bulk-clear-selection" class="text-button" type="button">選択解除</button>
+        <div id="selection-trash-actions" class="selection-actions" hidden>
+          <button id="bulk-restore-selected" class="text-button" type="button">復元</button>
+          <button id="bulk-delete-selected" class="text-button danger" type="button">完全削除</button>
         </div>
-        <details class="add-card" id="add-panel">
-          <summary><span>＋ URL から監視を追加</span><small>ページ全体または CSS セレクターを指定</small></summary>
-          <form id="add-form">
-            <div class="form-grid">
-              <label>URL<input name="url" type="url" placeholder="https://example.com/page" required></label>
-              <label>名前<input name="title" placeholder="任意（空欄ならホスト名）"></label>
-              <label>監視する CSS セレクター<input name="selector" placeholder="例: #price（空欄ならページ全体）"></label>
-              <label>確認間隔<select name="intervalMinutes"><option value="5">5 分</option><option value="15" selected>15 分</option><option value="30">30 分</option><option value="60">1 時間</option><option value="360">6 時間</option><option value="1440">1 日</option></select></label>
-            </div>
-            <label class="ignore-field">無視する CSS セレクター（1 行に 1 つ）<textarea name="ignoreSelectors" rows="2" placeholder="例: .advertisement&#10;article header"></textarea></label>
-            <div class="form-footer"><span id="form-message" role="status"></span><button class="primary" type="submit">監視に追加</button></div>
-          </form>
-        </details>
-        <section class="list-section">
-          <div class="list-toolbar">
-            <h2 id="list-title">Watchlist <span id="visible-count"></span></h2>
-            <div class="filters">
-              <input id="search" type="search" placeholder="名前・URL・内容を検索 (/)" aria-label="監視を検索">
-              <select id="host-filter" aria-label="サイトで絞り込み" hidden><option value="">すべてのサイト</option></select>
-              <select id="status-filter" aria-label="状態で絞り込み"><option value="all">すべての状態</option><option value="active">稼働中</option><option value="paused">停止中</option><option value="verification">認証待ち</option><option value="error">エラー</option></select>
-              <select id="sort" aria-label="並び順"><option value="activity">更新順</option><option value="unread">未読優先</option><option value="checked">確認順</option><option value="host">サイト順</option><option value="name">名前順</option></select>
-            </div>
-          </div>
-          <div class="list-header">
-            <span class="header-target"><input id="select-all" type="checkbox" aria-label="表示中の監視をすべて選択"><span>監視先</span></span>
-            <span>取得した内容</span>
-            <span>変更</span>
-            <span>最終確認</span>
-            <span>間隔</span>
-            <span>状態</span>
-          </div>
-          <div id="list" class="list"></div>
-        </section>
-      </main>
-    </div>
+        <button id="bulk-clear-selection" class="text-button" type="button">選択解除</button>
+      </div>
+    </main>
+    <section id="detail" class="detail-pane" aria-label="詳細"></section>
   </div>
-  <dialog id="edit-dialog" class="edit-dialog" aria-label="監視の詳細と設定"></dialog>
-  <dialog id="bulk-dialog" class="bulk-dialog" aria-labelledby="bulk-title"><form id="bulk-form"><div class="bulk-head"><div><p class="eyebrow">WATCHLIST</p><h2 id="bulk-title">複数URLに複製</h2><p id="bulk-source"></p></div><button id="bulk-close" type="button" class="small-button" aria-label="閉じる">✕</button></div><label for="bulk-urls">複製先のURL（1行に1件）</label><textarea id="bulk-urls" rows="9" placeholder="https://example.com/page-1&#10;https://example.com/page-2" spellcheck="false"></textarea><p class="bulk-hint">監視要素、除外要素、確認間隔、停止状態を引き継ぎます。登録済みのURLはスキップします。</p><div id="bulk-preview" class="bulk-preview" role="status" aria-live="polite">URLを入力してください</div><div class="bulk-actions"><button id="bulk-cancel" type="button" class="secondary">キャンセル</button><button id="bulk-submit" type="submit" class="primary" disabled>複製を作成</button></div></form></dialog>
-  <dialog id="bulk-edit-dialog" class="bulk-dialog bulk-edit-dialog" aria-labelledby="bulk-edit-title">
+  <dialog id="add-dialog" aria-labelledby="add-title"></dialog>
+  <dialog id="bulk-dialog" aria-labelledby="bulk-title">
+    <form id="bulk-form">
+      <div class="dialog-head"><div><h2 id="bulk-title">複数の URL に複製</h2><p id="bulk-source" class="hint"></p></div><button id="bulk-close" type="button" class="icon-button" aria-label="閉じる">✕</button></div>
+      <label class="field"><span class="field-label">複製先の URL（1 行に 1 件）</span><textarea id="bulk-urls" rows="9" placeholder="https://example.com/page-1&#10;https://example.com/page-2" spellcheck="false"></textarea><small class="hint">監視する要素、確認間隔、タグ、テンプレートとの連動、停止状態を引き継ぎます。登録済みの URL は除きます。</small></label>
+      <div id="bulk-preview" class="bulk-preview" role="status" aria-live="polite"></div>
+      <div class="dialog-actions"><button id="bulk-cancel" type="button" class="secondary">キャンセル</button><button id="bulk-submit" type="submit" class="primary" disabled>複製を作成</button></div>
+    </form>
+  </dialog>
+  <dialog id="bulk-edit-dialog" aria-labelledby="bulk-edit-title">
     <form id="bulk-edit-form">
-      <div class="bulk-head"><div><p class="eyebrow">WATCHLIST</p><h2 id="bulk-edit-title">選択した監視を一括編集</h2><p id="bulk-edit-count"></p></div><button id="bulk-edit-close" type="button" class="small-button" aria-label="閉じる">✕</button></div>
-      <section class="bulk-edit-section"><label class="bulk-option"><input id="bulk-set-interval" type="checkbox">確認間隔を変更</label><div class="bulk-interval-controls"><input id="bulk-interval-value" type="number" min="1" step="1" value="15" aria-label="確認間隔"><select id="bulk-interval-unit" aria-label="確認間隔の単位"><option value="minute">分</option><option value="hour">時間</option><option value="day">日</option></select></div></section>
-      <section class="bulk-edit-section"><label for="bulk-notification-mode">変更通知</label><select id="bulk-notification-mode"><option value="none">変更しない</option><option value="on">通知をONにする</option><option value="off">通知をOFFにする</option></select><p class="bulk-hint">通知をOFFにしても、変更履歴と未読表示は記録されます。</p></section>
-      <section class="bulk-edit-section"><label for="bulk-tag-mode">タグ</label><select id="bulk-tag-mode"><option value="none">変更しない</option><option value="add">選んだタグを追加</option><option value="remove">選んだタグを解除</option></select><div id="bulk-tag-choices" class="tag-choices"></div></section>
+      <div class="dialog-head"><div><h2 id="bulk-edit-title">選択した監視を一括編集</h2><p id="bulk-edit-count" class="hint"></p></div><button id="bulk-edit-close" type="button" class="icon-button" aria-label="閉じる">✕</button></div>
+      <div class="field"><label class="check-row"><input id="bulk-set-interval" type="checkbox">確認間隔を変更</label><div class="interval-row"><input id="bulk-interval-value" type="number" min="1" step="1" value="15" aria-label="確認間隔"><select id="bulk-interval-unit" aria-label="確認間隔の単位"><option value="minute">分</option><option value="hour">時間</option><option value="day">日</option></select></div></div>
+      <label class="field"><span class="field-label">変更通知</span><select id="bulk-notification-mode"><option value="none">変更しない</option><option value="on">ONにする</option><option value="off">OFFにする</option></select></label>
+      <div class="field"><label class="field-label" for="bulk-tag-mode">タグ</label><select id="bulk-tag-mode"><option value="none">変更しない</option><option value="add">選んだタグを追加</option><option value="remove">選んだタグを解除</option></select><div id="bulk-tag-choices" class="tag-choices"></div></div>
       <p id="bulk-edit-error" class="error-note" role="alert"></p>
-      <div class="bulk-actions"><button id="bulk-edit-cancel" type="button" class="secondary">キャンセル</button><button id="bulk-edit-submit" type="submit" class="primary">選択した監視に適用</button></div>
+      <div class="dialog-actions"><button id="bulk-edit-cancel" type="button" class="secondary">キャンセル</button><button id="bulk-edit-submit" type="submit" class="primary">適用</button></div>
     </form>
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
