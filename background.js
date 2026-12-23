@@ -838,6 +838,17 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         await updateBadge();
         return { updated: monitors.length - skipped, skipped };
       }
+      case "bulkApplyTemplate": {
+        const ids = message.ids;
+        if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string") || new Set(ids).size !== ids.length) throw new Error("適用対象を選択してください");
+        const template = await getTemplate(message.templateId);
+        const monitors = await Promise.all(ids.map(getMonitor));
+        if (monitors.some(item => !item || item.trashedAt)) throw new Error("適用できない監視が含まれています。一覧を更新してください");
+        const targets = monitors.filter(monitor => monitor.templateId !== template.id);
+        await chrome.storage.local.set(Object.fromEntries(targets.map(monitor => [monitorKey(monitor.id), linkToTemplate(monitor, template)])));
+        await updateBadge();
+        return { updated: targets.length, unchanged: monitors.length - targets.length };
+      }
       case "resumeVerification": {
         const host = String(message.host || "").trim().toLowerCase();
         if (!host) throw new Error("再開するサイトを指定してください");

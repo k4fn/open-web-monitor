@@ -93,6 +93,18 @@ test("templates stay linked to monitors", async () => {
   await request("update", { id: free.id, patch: { templateId: null, selector: ".again" } });
   assert.equal((await find(free.id)).selector, ".again");
 
+  // Bulk apply works across sites, keeps on/off and history, and leaves monitors already using it alone.
+  const other = await request("create", { monitor: { url: "https://other.example/a", selector: ".old", enabled: false } });
+  const already = await request("create", { monitor: { url: "https://third.example/a", templateId: fromMonitor.id } });
+  values.get(`monitor:${already.id}`).text = "baseline";
+  values.get(`monitor:${other.id}`).text = "old baseline";
+  assert.deepEqual(await request("bulkApplyTemplate", { ids: [free.id, other.id, already.id], templateId: fromMonitor.id }), { updated: 2, unchanged: 1 });
+  current = await find(other.id);
+  assert.deepEqual([current.templateId, current.selector, current.intervalMinutes, current.enabled, current.text], [fromMonitor.id, ".mine", 5, false, null]);
+  assert.equal((await find(already.id)).text, "baseline");
+  assert.equal((await raw("bulkApplyTemplate", { ids: [other.id], templateId: "missing" })).ok, false);
+  assert.equal((await raw("bulkApplyTemplate", { ids: [], templateId: fromMonitor.id })).ok, false);
+
   assert.equal((await request("deleteTemplate", { id: template.id })).unlinked, 4);
   current = await find(linked.id);
   assert.deepEqual([current.templateId, current.selector], [null, ".article2"]);

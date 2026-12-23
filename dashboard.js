@@ -863,6 +863,55 @@ document.querySelector("#bulk-edit-form").addEventListener("submit", async event
   } catch (error) { errorNote.textContent = error.message; updateBulkEditControls(); }
 });
 
+// --- Apply a template to the selected monitors ---
+const bulkTemplateDialog = $("#bulk-template-dialog");
+const bulkTemplateSelect = $("#bulk-template-select");
+let bulkTemplateIds = [];
+function updateBulkTemplateNote() {
+  const template = templates.find(item => item.id === bulkTemplateSelect.value);
+  const targets = monitors.filter(monitor => bulkTemplateIds.includes(monitor.id));
+  const changing = targets.filter(monitor => monitor.templateId !== template?.id);
+  const lines = [];
+  if (!templates.length) lines.push(["テンプレートがありません。先に「テンプレート」画面で作成してください。"]);
+  if (template) {
+    lines.push([describeSettings(template, tags)]);
+    if (changing.length < targets.length) lines.push([`${targets.length - changing.length} 件はすでに使用中です。`]);
+    if (changing.length) lines.push(["監視する要素、確認間隔、タグ、通知の設定はテンプレートの内容に置き換わります。監視する要素が変わる場合は、次の確認が新しい比較の基準になります。"]);
+    const switching = changing.filter(monitor => monitor.templateId).length;
+    if (switching) lines.push([`${switching} 件は別のテンプレートから切り替わります。`]);
+    const elsewhere = template.host ? changing.filter(monitor => siteHost(monitor.url) !== template.host).length : 0;
+    if (elsewhere) lines.push([`${elsewhere} 件は対象サイト（${template.host}）と異なるため、監視する要素が見つからないことがあります。`, true]);
+  }
+  $("#bulk-template-note").replaceChildren(...lines.map(([text, warning]) => el("p", warning ? "warning" : "", text)));
+  $("#bulk-template-submit").disabled = !template || !changing.length;
+  $("#bulk-template-submit").textContent = changing.length && template ? `${changing.length} 件に適用` : "適用";
+}
+$("#bulk-template-open").addEventListener("click", () => {
+  if (!selectedIds.size || !canLeave()) return;
+  renderDetail(true);
+  bulkTemplateIds = [...selectedIds];
+  const hosts = new Set(monitors.filter(monitor => selectedIds.has(monitor.id)).map(monitor => siteHost(monitor.url)));
+  const host = hosts.size === 1 ? [...hosts][0] : "";
+  templateOptions(bulkTemplateSelect, templates, host, templates.find(item => host && item.host === host)?.id, "選択してください");
+  $("#bulk-template-count").textContent = `${bulkTemplateIds.length} 件の監視を選択中`;
+  $("#bulk-template-error").textContent = "";
+  updateBulkTemplateNote();
+  bulkTemplateDialog.showModal();
+});
+bulkTemplateSelect.addEventListener("change", updateBulkTemplateNote);
+for (const id of ["#bulk-template-close", "#bulk-template-cancel"]) $(id).addEventListener("click", () => bulkTemplateDialog.close());
+$("#bulk-template-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  $("#bulk-template-submit").disabled = true;
+  try {
+    const result = await send("bulkApplyTemplate", { ids: bulkTemplateIds, templateId: bulkTemplateSelect.value });
+    bulkTemplateDialog.close();
+    selectedIds.clear();
+    await refresh();
+    showToast(`${result.updated} 件にテンプレートを適用しました`);
+  } catch (error) { $("#bulk-template-error").textContent = error.message; $("#bulk-template-submit").disabled = false; }
+});
+
 function navigate(next, tagId = null) {
   if (!canLeave()) return;
   selectedIds.clear();
@@ -1025,7 +1074,7 @@ list.addEventListener("change", event => {
 });
 sort.addEventListener("change", render);
 document.addEventListener("keydown", event => {
-  if (addDialog.open || bulkDialog.open || bulkEditDialog.open) return;
+  if (document.querySelector("dialog[open]")) return;
   const tag = document.activeElement?.tagName;
   const editing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable;
   if (event.key === "/" && !editing && !event.ctrlKey && !event.metaKey && !event.altKey) {

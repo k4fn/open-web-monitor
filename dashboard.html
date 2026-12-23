@@ -51,6 +51,7 @@
           <button id="bulk-stop-selected" class="text-button" type="button">停止</button>
           <button id="bulk-resume-selected" class="text-button" type="button">再開</button>
           <button id="bulk-edit-open" class="text-button" type="button">一括編集</button>
+          <button id="bulk-template-open" class="text-button" type="button" title="選択した監視にテンプレートを適用">テンプレート</button>
           <button id="bulk-trash-selected" class="text-button danger" type="button">ごみ箱へ</button>
         </div>
         <div id="selection-trash-actions" class="selection-actions" hidden>
@@ -69,6 +70,15 @@
       <label class="field"><span class="field-label">複製先の URL（1 行に 1 件）</span><textarea id="bulk-urls" rows="9" placeholder="https://example.com/page-1&#10;https://example.com/page-2" spellcheck="false"></textarea><small class="hint">監視する要素、確認間隔、タグ、テンプレートとの連動、停止状態を引き継ぎます。登録済みの URL は除きます。</small></label>
       <div id="bulk-preview" class="bulk-preview" role="status" aria-live="polite"></div>
       <div class="dialog-actions"><button id="bulk-cancel" type="button" class="secondary">キャンセル</button><button id="bulk-submit" type="submit" class="primary" disabled>複製を作成</button></div>
+    </form>
+  </dialog>
+  <dialog id="bulk-template-dialog" aria-labelledby="bulk-template-title">
+    <form id="bulk-template-form">
+      <div class="dialog-head"><div><h2 id="bulk-template-title">テンプレートを適用</h2><p id="bulk-template-count" class="hint"></p></div><button id="bulk-template-close" type="button" class="icon-button" aria-label="閉じる">✕</button></div>
+      <label class="field"><span class="field-label">テンプレート</span><select id="bulk-template-select" autofocus></select></label>
+      <div id="bulk-template-note" class="bulk-template-note" role="status"></div>
+      <p id="bulk-template-error" class="error-note" role="alert"></p>
+      <div class="dialog-actions"><button id="bulk-template-cancel" type="button" class="secondary">キャンセル</button><button id="bulk-template-submit" type="submit" class="primary">適用</button></div>
     </form>
   </dialog>
   <dialog id="bulk-edit-dialog" aria-labelledby="bulk-edit-title">
