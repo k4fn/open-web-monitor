@@ -1,6 +1,6 @@
 import { cleanUrl, siteHost, readableUrl, intervalFromParts, intervalLabel, verificationGroups } from "./lib.js";
 import { CHANGE_LABELS, changeLocation, changeSummary } from "./diff.js";
-import { visibleMonitorsForView, openMonitorLinks, selectableMonitorIds, monitorHosts, planBookmarks } from "./watchlist.js";
+import { visibleMonitorsForView, openMonitorLinks, selectableMonitorIds, monitorHosts, planBookmarks, pickBookmarkFolder, BOOKMARK_FOLDER_KEY } from "./watchlist.js";
 import { send, el, button, field, textInput, urlStepper, templateOptions, describeSettings, settingsFields, readSettings } from "./ui.js";
 
 const $ = selector => document.querySelector(selector);
@@ -915,7 +915,6 @@ $("#bulk-template-form").addEventListener("submit", async event => {
 // --- Bookmark the selected monitors ---
 const bookmarkDialog = $("#bookmark-dialog");
 const bookmarkFolder = $("#bookmark-folder");
-const BOOKMARK_FOLDER_KEY = "bookmarkFolderId";
 const NEW_FOLDER = "new";
 let bookmarkTargets = [];
 let bookmarkParentId = null;
@@ -931,11 +930,10 @@ $("#bookmark-open").addEventListener("click", async () => {
     bookmarkTargets = visibleMonitors.filter(monitor => selectedIds.has(monitor.id));
     if (!bookmarkTargets.length) return;
     const [plan, stored] = await Promise.all([bookmarkPlan(), chrome.storage.local.get(BOOKMARK_FOLDER_KEY)]);
-    const fallback = plan.folders.find(folder => folder.type === "other") || plan.folders[0];
-    if (!fallback) throw new Error("保存できるブックマークフォルダーがありません");
+    const fallback = pickBookmarkFolder(plan.folders);
     bookmarkParentId = fallback.id;
     bookmarkFolder.replaceChildren(...plan.folders.map(folder => new Option(folder.path, folder.id)), new Option("新しいフォルダーを作成…", NEW_FOLDER));
-    bookmarkFolder.value = plan.folders.some(folder => folder.id === stored[BOOKMARK_FOLDER_KEY]) ? stored[BOOKMARK_FOLDER_KEY] : fallback.id;
+    bookmarkFolder.value = pickBookmarkFolder(plan.folders, stored[BOOKMARK_FOLDER_KEY]).id;
     $("#bookmark-name").value = "Web Monitor";
     $("#bookmark-parent").textContent = `「${fallback.path}」の中に作成します。`;
     $("#bookmark-count").textContent = `${plan.add.length} 件を保存` + (plan.skipped ? ` · ${plan.skipped} 件は同じ URL があるためスキップ` : "");

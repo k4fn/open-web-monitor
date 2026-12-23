@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { visibleMonitorsForView, openMonitorLinks, selectableMonitorIds, monitorHosts, planBookmarks } from "./watchlist.js";
+import { visibleMonitorsForView, openMonitorLinks, selectableMonitorIds, monitorHosts, planBookmarks, pickBookmarkFolder } from "./watchlist.js";
 
 test("visible links follow the current screen and search", () => {
   const items = [
@@ -75,4 +75,12 @@ test("bookmarking skips URLs that exist in any folder or twice in the selection"
   assert.deepEqual(plan.add, [{ title: "T", url: "https://example.com/b" }]);
   assert.equal(plan.skipped, 3);
   assert.deepEqual(plan.folders.map(folder => folder.path), ["バー", "バー / 仕事"]);
+});
+
+test("the bookmark folder falls back when the remembered one is gone", () => {
+  const folders = [{ id: "1" }, { id: "2", type: "other" }, { id: "3" }];
+  assert.equal(pickBookmarkFolder(folders, "3").id, "3");
+  assert.equal(pickBookmarkFolder(folders, "deleted").id, "2");
+  assert.equal(pickBookmarkFolder([{ id: "1" }]).id, "1");
+  assert.throws(() => pickBookmarkFolder([]));
 });

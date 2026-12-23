@@ -91,6 +91,14 @@ export function planBookmarks(monitors, tree) {
   return { folders, add, skipped: monitors.length - add.length };
 }
 
+// The folder used last time (shared by the popup and the dashboard), or "Other bookmarks" at first.
+export const BOOKMARK_FOLDER_KEY = "bookmarkFolderId";
+export function pickBookmarkFolder(folders, storedId) {
+  const folder = folders.find(item => item.id === storedId) || folders.find(item => item.type === "other") || folders[0];
+  if (!folder) throw new Error("保存できるブックマークフォルダーがありません");
+  return folder;
+}
+
 export function selectableMonitorIds(visibleMonitors) {
   return visibleMonitors.map(monitor => monitor.id);
 }

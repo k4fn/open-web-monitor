@@ -1,4 +1,5 @@
 import { verificationGroups, cleanUrl, siteHost, readableUrl } from "./lib.js";
+import { planBookmarks, pickBookmarkFolder, BOOKMARK_FOLDER_KEY } from "./watchlist.js";
 import { send, el, button, textInput, urlStepper, templateOptions, describeSettings, settingsFields, readSettings } from "./ui.js";
 
 const $ = selector => document.querySelector(selector);
@@ -124,6 +125,49 @@ async function updateNote() {
   pageNote.classList.toggle("warning", warning);
 }
 
+// --- Bookmark the URL in the form ---
+let savedBookmark = null;
+let bookmarkVersion = 0;
+async function planCurrentBookmark() {
+  const url = currentUrl();
+  return planBookmarks([{ url, title: titleInput.value.trim() || readableUrl(url) }], await chrome.bookmarks.getTree());
+}
+async function updateBookmarkButton() {
+  const version = ++bookmarkVersion;
+  const url = currentUrl();
+  if (savedBookmark?.url !== url) savedBookmark = null;
+  $("#bookmark-place").hidden = !savedBookmark;
+  const exists = Boolean(url && chrome.bookmarks) && !(await planCurrentBookmark()).add.length;
+  if (version !== bookmarkVersion) return;
+  $("#bookmark").disabled = !url || exists;
+  $("#bookmark").textContent = exists ? "ブックマーク済み" : "ブックマークに保存";
+}
+$("#bookmark").addEventListener("click", async () => {
+  $("#bookmark").disabled = true;
+  try {
+    if (!chrome.bookmarks) throw new Error("拡張機能を再読み込みしてください");
+    const url = currentUrl();
+    const [{ folders, add }, stored] = await Promise.all([planCurrentBookmark(), chrome.storage.local.get(BOOKMARK_FOLDER_KEY)]);
+    if (add.length) {
+      const folder = pickBookmarkFolder(folders, stored[BOOKMARK_FOLDER_KEY]);
+      const { id } = await chrome.bookmarks.create({ parentId: folder.id, ...add[0] });
+      savedBookmark = { id, url };
+      $("#bookmark-folder").replaceChildren(...folders.map(item => new Option(item.path, item.id)));
+      $("#bookmark-folder").value = folder.id;
+      showMessage("ブックマークに保存しました。");
+    }
+  } catch (error) { showMessage(error.message, true); }
+  await updateBookmarkButton().catch(error => showMessage(error.message, true));
+});
+$("#bookmark-folder").addEventListener("change", async event => {
+  const parentId = event.target.value;
+  try {
+    await chrome.bookmarks.move(savedBookmark.id, { parentId });
+    await chrome.storage.local.set({ [BOOKMARK_FOLDER_KEY]: parentId });
+    showMessage("ブックマークの保存先を変更しました。");
+  } catch (error) { showMessage(error.message, true); }
+});
+
 function sync() {
   const url = currentUrl();
   const changed = url !== pageUrl;
@@ -139,6 +183,7 @@ function sync() {
   $("#submit").disabled = !url;
   renderExisting();
   updateNote();
+  updateBookmarkButton().catch(error => showMessage(error.message, true));
 }
 
 function suggestTemplate() {
